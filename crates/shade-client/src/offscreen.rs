@@ -22,6 +22,9 @@ pub struct Args {
     size: Option<(u32, u32)>,
 }
 
+/// Frames drawn before a picture.
+const LOOK_BACK: u32 = 6;
+
 const USAGE: &str = "usage: shade-client [--seed N] [--room N] \
     [--frames N [--way] [--screenshot FILE [--every N]] [--size WxH]]";
 
@@ -61,6 +64,10 @@ pub fn run(args: &Args) -> Result<(), String> {
         number: args.room.unwrap_or(1).saturating_sub(1),
     };
     let mut play = Play::new(&mut gpu, place, None, false);
+    match crate::release::read(gpu.encoding()) {
+        Ok(release) => play.stock(&mut gpu, release),
+        Err(why) => crate::log(&why),
+    }
     if args.way {
         play.show_way();
     }
@@ -68,14 +75,22 @@ pub fn run(args: &Args) -> Result<(), String> {
     let frames = args.frames.unwrap_or(1).max(1);
     let start = std::time::Instant::now();
     for frame in 1..=frames {
-        // A hair over a tick, so that every frame plays exactly one. Only pictures are drawn:
-        // a software GPU takes seconds for a frame.
+        // A hair over a tick, so that every frame plays exactly one. Drawn are only the pictures
+        // and the few frames before each that its smoothing over time looks back on: a software
+        // GPU takes a second for a frame.
         play.play(&mut gpu, shade_sim::TICK * 1.000_01);
         let last = frame == frames;
-        if !last && args.every.is_none_or(|every| frame % every != 0) {
+        let ahead = args
+            .every
+            .map_or(u32::MAX, |every| (every - frame % every) % every);
+        let ahead = ahead.min(frames - frame);
+        if ahead > LOOK_BACK {
             continue;
         }
         play.draw(&mut gpu)?;
+        if ahead > 0 {
+            continue;
+        }
         let Some(path) = &args.screenshot else {
             continue;
         };

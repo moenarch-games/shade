@@ -7,6 +7,7 @@ use crate::controls::{self, Controls};
 use crate::figure::{Doing, Figure};
 use crate::gpu::Gpu;
 use crate::hud::{Button, Hud, Prompt, Shown};
+use crate::release::Release;
 use crate::session::{Place, Session};
 use crate::settings::{Setting, Settings};
 use crate::stage::{Stage, lamps, top_of, vec3};
@@ -577,6 +578,12 @@ impl Play {
         prompts
     }
 
+    /// The kit has come: the room is furnished with it.
+    pub fn stock(&mut self, gpu: &mut Gpu, release: Release) {
+        self.stage
+            .stock(&mut gpu.world, release, &self.session.game);
+    }
+
     pub fn draw(&mut self, gpu: &mut Gpu) -> Result<(), String> {
         #[allow(clippy::cast_precision_loss)]
         let size = Vec2::new(gpu.size().0 as f32, gpu.size().1 as f32);
@@ -650,7 +657,7 @@ impl Play {
             shadow_maps: ShadowMapSizes::default(),
             ambient: Ambient {
                 color: Vec3::new(0.62, 0.70, 1.0),
-                brightness: 26.0,
+                brightness: 70.0,
             },
             environment: None,
             fog: None,

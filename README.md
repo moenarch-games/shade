@@ -13,6 +13,15 @@ Rooms are generated from a seed, and each has been solved by a machine before yo
 **Play it in the browser: <https://moenarch-games.github.io/shade/>** (keyboard or gamepad; there are no
 touch controls yet).
 
+| | |
+| --- | --- |
+| ![A figure carries a lantern through a room; steps throw shadows on the wall](docs/pictures/carry.jpg) | ![The figure turns into its shadow while the camera swings to face the wall](docs/pictures/cross.jpg) |
+| Carry the lantern, and every shadow moves. | Step into the wall. |
+| ![In the wall, the figure stands on the shadow of steps](docs/pictures/shadow.jpg) | ![The figure stands on the high ledge by the door](docs/pictures/out.jpg) |
+| The shadow of the steps is ground now. | Step out on the ledge no one could reach. |
+
+Room 5 of seed 1, solved by the game's own "Show me the way".
+
 ## How to play
 
 | | Keyboard | Gamepad |

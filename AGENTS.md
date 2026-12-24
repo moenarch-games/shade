@@ -13,7 +13,8 @@ the pitch and the commands.
 - `shade-client` shows a running game and holds no rules: `play` turns the player's keys into the simulation's input and draws between two ticks, `stage` lays a room out, `painter` paints the plaster walls from `Shadows` into textures, `gpu` draws with render-engine on WebGPU, Vulkan and so on or through the page's WebGL 2 mirror (`web/webgl.js`).
 - `painter`'s test compares its texels with `Shadows::is_solid`: the line where a painted edge is half dark is the edge one stands on. The engine's own shadow maps fall on floors and brick, never on plaster.
 - A plaster wall takes no player shadow, no bloom and no ambient occlusion: nothing may look like ground that is none.
-- `props.json` is written by `scripts/gen-props.py`. What collides, what casts a shadow and what is drawn must have one source.
+- The models are the `shade-workshop` kit of [asset-tooling](https://github.com/moritzbrantner/asset-tooling), pinned in `assets/shade-workshop.pin.json` and fetched by `scripts/fetch-kit.sh`. `scripts/gen-props.py` writes `props.json` from the kit's descriptor, so what collides, what casts a shadow and what is drawn have one source. The client's `release` reads the kit; `kit` has stand-ins built in code that show until it has come, a test holds them to the same sizes.
+- After a new pin run `scripts/gen-props.py`; if `props.json` changed, take `OPENINGS` in the client's `session.rs` from `forge openings 1 16`.
 - Reusable physics, rendering, audio, input and settings belong in their own repositories, pinned by commit in `Cargo.toml`. Report what they lack there; keep a workaround here small and name its issue.
 - `docs/decisions/atlas.md` separates the owner's decisions from open questions. Do not record your own choice as decided.
 

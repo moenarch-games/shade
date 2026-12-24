@@ -26,8 +26,9 @@ jobs:
       apt_packages: libasound2-dev
       format_command: cargo fmt --all -- --check
       lint_command: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-      # Whether the table of props is what its generator writes, then the tests.
+      # Whether the table of props is what the pinned kit says, then the tests.
       test_command: >-
+        scripts/fetch-kit.sh &&
         python3 -I scripts/gen-props.py --check &&
         cargo test --workspace --all-features --locked
       # The native build, then the same rooms and solutions on native and wasm32, compared.

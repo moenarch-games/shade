@@ -1,0 +1,37 @@
+[workspace]
+members = ["crates/shade-sim"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+physics-engine = { git = "https://github.com/moritzbrantner/physics-engine", rev = "aa0510adcf41d6734be386795e2c451deb66b801" }
+hash-kernels = { git = "https://github.com/moritzbrantner/rust-kernels", branch = "main" }
+serde = { version = "1.0.228", features = ["derive"] }
+# Rooms are read back to the last bit.
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+# The simulation's transcendental functions: pure Rust, so native and `wasm32` compute them alike.
+libm = "0.2.16"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# The simulation's time is spent inside the physics engine's sweeps.
+[profile.dev.package."*"]
+opt-level = 2
+
+# Forging a room plays thousands of ticks and plans hundreds of arrangements.
+[profile.dev.package.shade-sim]
+opt-level = 2
+
+[profile.release]
+codegen-units = 1
+lto = "thin"

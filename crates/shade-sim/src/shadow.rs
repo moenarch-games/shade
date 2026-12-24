@@ -1,0 +1,221 @@
+//! The shadows on a wall, as exact geometry. This is the 2D world: what collides with the
+//! shadow-player, and what the client paints on the wall.
+//!
+//! A light casts a convex piece of a thing as a convex polygon: the piece's corners, each carried
+//! along its ray onto the wall, and their hull. Everything between the light and the wall casts,
+//! things standing behind others too, so occlusion is the union of these polygons. A light with an
+//! aperture (a window) reaches only the aperture's own projection.
+//!
+//! A point of the wall is **solid** where a light that would reach it is blocked, or where no light
+//! would reach it at all; it is **open** where every light that would reach it does.
+
+use crate::convex::Convex;
+use crate::math::{P2, P3, p2};
+
+/// What lies closer to the light's own distance than this casts nothing: its projection would run
+/// to infinity (metres).
+const AT_THE_LIGHT: f64 = 0.03;
+
+/// A plain wall that takes shadows. `u` runs right as one faces it and `v` up; the room is on the
+/// side of `normal`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wall {
+    pub origin: P3,
+    pub right: P3,
+    pub normal: P3,
+    /// The painted and walkable part, in wall coordinates.
+    pub from: P2,
+    pub to: P2,
+}
+
+impl Wall {
+    /// Where on the wall `p` stands (its foot), and how far in front.
+    #[must_use]
+    pub fn foot(&self, p: P3) -> (P2, f64) {
+        let off = p - self.origin;
+        (p2(off.dot(self.right), off.y), off.dot(self.normal))
+    }
+
+    /// The point `distance` in front of `at`.
+    #[must_use]
+    pub fn point(&self, at: P2, distance: f64) -> P3 {
+        let mut p = self.origin + self.right * at.u + self.normal * distance;
+        p.y += at.v;
+        p
+    }
+
+    #[must_use]
+    pub fn whole(&self) -> Convex {
+        Convex::rect(self.from, self.to)
+    }
+}
+
+/// Where light comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    /// A flame or a bulb.
+    Point(P3),
+    /// The sun or the moon: the direction its light travels.
+    Far(P3),
+}
+
+/// A light as the walls see it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Light {
+    pub source: Source,
+    /// A flat convex opening the light has to pass; none for a bare lamp.
+    pub aperture: Option<Vec<P3>>,
+}
+
+impl Light {
+    /// The part of the corners' hull that casts onto `wall`: in front of the wall, and nearer to
+    /// it than the light. Cut edges add their crossing points, for every pair of corners on
+    /// either side; the superfluous ones lie inside the hull.
+    fn casting(&self, wall: &Wall, corners: &[P3]) -> Vec<P3> {
+        let cut = |corners: &[P3], keep: &dyn Fn(P3) -> f64| {
+            let mut kept: Vec<P3> = Vec::with_capacity(corners.len());
+            for (i, &a) in corners.iter().enumerate() {
+                let sa = keep(a);
+                if sa >= 0.0 {
+                    kept.push(a);
+                }
+                for &b in &corners[i + 1..] {
+                    let sb = keep(b);
+                    if (sa > 0.0 && sb < 0.0) || (sa < 0.0 && sb > 0.0) {
+                        kept.push(a.lerp(b, sa / (sa - sb)));
+                    }
+                }
+            }
+            kept
+        };
+        let distance = |p: P3| wall.foot(p).1;
+        let front = cut(corners, &distance);
+        match self.source {
+            Source::Point(at) => {
+                let far = distance(at) - AT_THE_LIGHT;
+                cut(&front, &|p| far - distance(p))
+            }
+            Source::Far(_) => front,
+        }
+    }
+
+    /// Where the light through `p` meets the wall's plane; `p` lies between the two.
+    #[must_use]
+    pub fn carry(&self, wall: &Wall, p: P3) -> Option<P2> {
+        let (foot, d) = wall.foot(p);
+        match self.source {
+            Source::Point(at) => {
+                let (from, height) = wall.foot(at);
+                let k = height / (height - d);
+                (height > d).then(|| {
+                    p2(
+                        from.u + (foot.u - from.u) * k,
+                        from.v + (foot.v - from.v) * k,
+                    )
+                })
+            }
+            Source::Far(way) => {
+                let toward = -way.dot(wall.normal);
+                (toward > 1e-9).then(|| {
+                    let t = d / toward;
+                    p2(foot.u + way.dot(wall.right) * t, foot.v + way.y * t)
+                })
+            }
+        }
+    }
+
+    /// Whether any of its light can fall on the wall.
+    #[must_use]
+    pub fn faces(&self, wall: &Wall) -> bool {
+        match self.source {
+            Source::Point(at) => wall.foot(at).1 > 2.0 * AT_THE_LIGHT,
+            Source::Far(way) => way.dot(wall.normal) < -1e-6,
+        }
+    }
+
+    /// The shadow of the convex piece with these corners, on the wall's plane.
+    #[must_use]
+    pub fn cast(&self, wall: &Wall, corners: &[P3]) -> Option<Convex> {
+        let points = self.casting(wall, corners);
+        Convex::hull(
+            points
+                .into_iter()
+                .filter_map(|p| self.carry(wall, p))
+                .collect(),
+        )
+    }
+
+    /// The part of the wall it would light if nothing stood in the room.
+    #[must_use]
+    pub fn reach(&self, wall: &Wall) -> Option<Convex> {
+        if !self.faces(wall) {
+            return None;
+        }
+        match &self.aperture {
+            None => Some(wall.whole()),
+            Some(opening) => self.cast(wall, opening)?.and(&wall.whole()),
+        }
+    }
+}
+
+/// A light's shadows on one wall.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cast {
+    /// Which of the lights given.
+    pub light: usize,
+    pub reach: Option<Convex>,
+    /// Convex and overlapping, each within the reach, with the piece that cast it.
+    pub shadows: Vec<(usize, Convex)>,
+}
+
+/// Everything solid on a wall.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shadows {
+    pub casts: Vec<Cast>,
+    /// What no light reaches, in convex pieces.
+    pub dark: Vec<Convex>,
+}
+
+impl Shadows {
+    /// Casts `pieces` (convex, by their corners) by `lights` onto `wall`.
+    #[must_use]
+    pub fn new<'a>(
+        wall: &Wall,
+        lights: impl IntoIterator<Item = &'a Light>,
+        pieces: &[Vec<P3>],
+    ) -> Self {
+        let mut casts = Vec::new();
+        let mut dark = vec![wall.whole()];
+        for (index, light) in lights.into_iter().enumerate() {
+            let Some(reach) = light.reach(wall) else {
+                continue;
+            };
+            dark = dark
+                .iter()
+                .flat_map(|piece| piece.without(&reach))
+                .collect();
+            let shadows = pieces
+                .iter()
+                .enumerate()
+                .filter_map(|(i, piece)| Some((i, light.cast(wall, piece)?.and(&reach)?)))
+                .collect();
+            casts.push(Cast {
+                light: index,
+                reach: Some(reach),
+                shadows,
+            });
+        }
+        Self { casts, dark }
+    }
+
+    /// Every solid polygon; they overlap.
+    pub fn solids(&self) -> impl Iterator<Item = &Convex> {
+        let shadows = self.casts.iter().flat_map(|cast| &cast.shadows);
+        shadows.map(|(_, shadow)| shadow).chain(&self.dark)
+    }
+
+    #[must_use]
+    pub fn is_solid(&self, at: P2) -> bool {
+        self.solids().any(|solid| solid.contains(at))
+    }
+}

@@ -1,7 +1,9 @@
-//! What things look like, by the names of the kit (asset-tooling's `shade-workshop`). What there is
-//! no model for is built here in code, to the same sizes, so the game never waits for art.
+//! What things look like, by the names of the kit (asset-tooling's `shade-workshop`, read by
+//! [`crate::release`]). Until it is there, the same things built here in code, to the same sizes,
+//! take its place, so a page plays before its models have come. What glows is always built here.
 
 use crate::figure::Part;
+use crate::release::Release;
 use crate::shape::Shaper;
 use crate::texture::{self, Surface};
 use render_engine::glam::{Mat4, Quat, Vec3};
@@ -110,14 +112,51 @@ impl Palette {
 pub struct Kit {
     pub palette: Palette,
     made: HashMap<String, Vec<Layer>>,
+    /// The kit's meshes and the material they share.
+    models: HashMap<String, MeshData>,
+    pub surface: Option<MaterialId>,
 }
+
+/// A piece of the kit in a mesh made for one room: its name, its size and where it goes. It is not
+/// turned: the kit's normal maps hold for the piece as it was modelled.
+pub type Placed<'a> = (&'a str, Vec3, Vec3);
 
 impl Kit {
     pub fn new(world: &mut World) -> Self {
         Self {
             palette: Palette::new(world),
             made: HashMap::new(),
+            models: HashMap::new(),
+            surface: None,
         }
+    }
+
+    /// Takes the kit's models from now on. Nothing may still show what was there before.
+    pub fn stock(&mut self, world: &mut World, release: Release) {
+        for layer in self.made.drain().flat_map(|(_, layers)| layers) {
+            world.remove_mesh(layer.mesh);
+        }
+        self.surface = Some(release.material(world));
+        self.models = release.meshes;
+    }
+
+    /// Pieces of the kit in one mesh, if the kit is there.
+    pub fn joined(&self, pieces: &[Placed]) -> Option<MeshData> {
+        let mut whole = MeshData::default();
+        for &(name, size, at) in pieces {
+            let piece = self.models.get(name)?;
+            let first = u32::try_from(whole.positions.len()).ok()?;
+            let places = piece.positions.iter().map(|&p| p * size + at);
+            whole.positions.extend(places);
+            let normals = piece.normals.iter();
+            let normals = normals.map(|&n| (n / size).normalize_or(Vec3::Y));
+            whole.normals.extend(normals);
+            whole.uvs.extend_from_slice(&piece.uvs);
+            whole.colors.extend_from_slice(&piece.colors);
+            let indices = piece.indices.iter().map(|i| first + i);
+            whole.indices.extend(indices);
+        }
+        Some(whole)
     }
 
     /// The layers of a thing by its name in the kit.
@@ -125,7 +164,14 @@ impl Kit {
         if let Some(layers) = self.made.get(name) {
             return layers.clone();
         }
-        let layers: Vec<Layer> = standin(&self.palette, name)
+        let mut built = standin(&self.palette, name);
+        if let (Some(surface), Some(model)) = (self.surface, self.models.get(name)) {
+            // A lamp's own foot would stand in its light.
+            let casts = !name.starts_with("lamp.");
+            built.retain(|&(_, material, _)| material == self.palette.glow);
+            built.push((model.clone(), surface, casts));
+        }
+        let layers: Vec<Layer> = built
             .into_iter()
             .map(|(mesh, material, casts)| Layer {
                 mesh: world.add_mesh(&mesh),

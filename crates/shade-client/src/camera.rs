@@ -164,9 +164,10 @@ impl Camera {
         #[allow(clippy::cast_possible_truncation)]
         let at = Vec2::new(foot.0.u as f32, foot.0.v as f32 + 0.9);
         #[allow(clippy::cast_possible_truncation)]
+        // Past the wall's ends, so that nobody runs along under the buttons.
         let (low, high) = (
-            Vec2::new(from.u as f32, from.v as f32) - Vec2::splat(0.1) + shown / 2.0,
-            Vec2::new(to.u as f32, to.v as f32) + Vec2::splat(0.1) - shown / 2.0,
+            Vec2::new(from.u as f32 - 1.5, from.v as f32 - 0.1) + shown / 2.0,
+            Vec2::new(to.u as f32 + 1.5, to.v as f32 + 0.5) - shown / 2.0,
         );
         let middle = (low + high) / 2.0;
         let at = at.clamp(low.min(middle), high.max(middle));

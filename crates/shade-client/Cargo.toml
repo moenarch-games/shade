@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 shade-sim.workspace = true
 render-engine.workspace = true
+render-engine-kits.workspace = true
 input-bindings-core.workspace = true
 settings-core.workspace = true
 # The generated plaster, timber and brick textures.

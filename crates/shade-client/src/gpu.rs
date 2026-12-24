@@ -9,6 +9,7 @@ use render_engine::renderer::{
 use render_engine::scene::Scene;
 use render_engine::wgpu;
 use render_engine::world::World;
+use render_engine_kits::texture::Encoding;
 use std::sync::Arc;
 use winit::window::Window;
 
@@ -69,6 +70,7 @@ async fn device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), 
             label: Some("shade"),
             required_features: adapter.features()
                 & (wgpu::Features::DEPTH_CLIP_CONTROL
+                    | wgpu::Features::TEXTURE_COMPRESSION_BC
                     | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
                     | wgpu::Features::FLOAT32_FILTERABLE),
             required_limits: wgpu::Limits {
@@ -338,6 +340,14 @@ impl Gpu {
             }
             #[cfg(target_arch = "wasm32")]
             Output::WebGl(_) => self.size = (width, height),
+        }
+    }
+
+    /// What the kit's textures are best unpacked to here.
+    pub fn encoding(&self) -> Encoding {
+        match &self.output {
+            Output::Device(gpu) if Encoding::Bc7.supported(gpu.device.features()) => Encoding::Bc7,
+            _ => Encoding::Rgba8,
         }
     }
 

@@ -15,6 +15,7 @@ mod kit;
 mod offscreen;
 mod painter;
 mod play;
+mod release;
 mod session;
 mod settings;
 mod shape;
@@ -52,7 +53,7 @@ pub fn run() {
     };
     #[cfg(target_arch = "wasm32")]
     let [seed, room] = ["seed", "room"].map(|name| web::query(name)?.parse::<u32>().ok());
-    let event_loop = EventLoop::<app::GpuReady>::with_user_event()
+    let event_loop = EventLoop::<app::Ready>::with_user_event()
         .build()
         .expect("an event loop");
     #[allow(unused_mut)]

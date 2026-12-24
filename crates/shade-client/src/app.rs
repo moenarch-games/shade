@@ -4,6 +4,7 @@
 use crate::audio::Sounds;
 use crate::gpu::Gpu;
 use crate::play::Play;
+use crate::release::Release;
 use crate::session::Place;
 use render_engine::glam::Vec2;
 use std::sync::Arc;
@@ -15,13 +16,17 @@ use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::keyboard::PhysicalKey;
 use winit::window::{Window, WindowId};
 
-pub type GpuReady = Result<Gpu, String>;
+/// What a page waits for.
+pub enum Ready {
+    Gpu(Box<Result<Gpu, String>>),
+    Kit(Box<Result<Release, String>>),
+}
 
 /// Browsers report a wheel notch as about this many pixels.
 const PIXELS_PER_NOTCH: f64 = 90.0;
 
 pub struct App {
-    proxy: EventLoopProxy<GpuReady>,
+    proxy: EventLoopProxy<Ready>,
     window: Option<Arc<Window>>,
     /// The GPU comes later in a browser.
     playing: Option<(Gpu, Play)>,
@@ -37,7 +42,7 @@ fn point(at: PhysicalPosition<f64>) -> Vec2 {
 }
 
 impl App {
-    pub fn new(proxy: EventLoopProxy<GpuReady>, place: Place) -> Self {
+    pub fn new(proxy: EventLoopProxy<Ready>, place: Place) -> Self {
         Self {
             proxy,
             window: None,
@@ -75,6 +80,14 @@ impl App {
         window.request_redraw();
     }
 
+    fn stock(&mut self, release: Result<Release, String>) {
+        match (release, &mut self.playing) {
+            (Ok(release), Some((gpu, play))) => play.stock(gpu, release),
+            (Err(why), _) => crate::log(&why),
+            _ => {}
+        }
+    }
+
     fn button(&mut self, button: MouseButton, state: ElementState) {
         let Some((_, play)) = &mut self.playing else {
             return;
@@ -90,7 +103,7 @@ impl App {
     }
 }
 
-impl ApplicationHandler<GpuReady> for App {
+impl ApplicationHandler<Ready> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -116,7 +129,7 @@ impl ApplicationHandler<GpuReady> for App {
         self.window = Some(window.clone());
         let proxy = self.proxy.clone();
         let create = async move {
-            let _ = proxy.send_event(Gpu::new(window).await);
+            let _ = proxy.send_event(Ready::Gpu(Box::new(Gpu::new(window).await)));
         };
         #[cfg(not(target_arch = "wasm32"))]
         pollster::block_on(create);
@@ -124,12 +137,31 @@ impl ApplicationHandler<GpuReady> for App {
         wasm_bindgen_futures::spawn_local(create);
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, gpu: GpuReady) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, ready: Ready) {
+        let gpu = match ready {
+            Ready::Gpu(gpu) => *gpu,
+            Ready::Kit(release) => return self.stock(*release),
+        };
         match gpu {
             Ok(mut gpu) => {
                 let play = Play::new(&mut gpu, self.place, Some(Sounds::new()), true);
                 gpu.warm_up();
+                let encoding = gpu.encoding();
                 self.playing = Some((gpu, play));
+                // A page starts with what is built in code; the kit takes its place when it is here.
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let proxy = self.proxy.clone();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let release = Box::new(crate::release::fetch(encoding).await);
+                        let _ = proxy.send_event(Ready::Kit(release));
+                    });
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let release = Box::new(crate::release::read(encoding));
+                    let _ = self.proxy.send_event(Ready::Kit(release));
+                }
                 #[cfg(target_arch = "wasm32")]
                 crate::web::ready();
                 if let Some(window) = &self.window {

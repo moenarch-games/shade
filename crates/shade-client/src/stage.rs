@@ -3,11 +3,13 @@
 //! everything else is lit by the engine from the same lamps.
 
 use crate::figure::Figure;
-use crate::kit::{Kit, Layer, unlit};
+use crate::kit::{Kit, Layer, Placed, unlit};
 use crate::painter::{BRIGHTEST, Canvas, Shine, grain};
+use crate::release::Release;
 use crate::shape::Shaper;
 use render_engine::glam::{Mat3, Mat4, Quat, Vec3};
 use render_engine::material::{Sampler, StandardMaterial, TextureData};
+use render_engine::mesh::MeshData;
 use render_engine::scene::{LightShadows, PointLight, SpotLight};
 use render_engine::wgpu;
 use render_engine::world::{
@@ -165,7 +167,7 @@ pub fn lamps(things: &[Thing]) -> (Vec<PointLight>, Vec<SpotLight>) {
             points.push(PointLight {
                 position,
                 color: tint,
-                intensity: 26_000.0,
+                intensity: 34_000.0,
                 range: 26.0,
                 radius: 0.05,
                 shadows: Some(LightShadows::POINT),
@@ -225,9 +227,33 @@ impl Stage {
     }
 
     fn mesh(&mut self, world: &mut World, shaper: Shaper) -> MeshId {
-        let id = world.add_mesh(&shaper.finish());
+        self.keep(world, &shaper.finish())
+    }
+
+    fn keep(&mut self, world: &mut World, mesh: &MeshData) -> MeshId {
+        let id = world.add_mesh(mesh);
         self.meshes.push(id);
         id
+    }
+
+    /// Pieces of the kit in one mesh with the kit's material, or what is built in code instead.
+    fn fitted(
+        &mut self,
+        world: &mut World,
+        pieces: &[Placed],
+        own: (Shaper, MaterialId),
+    ) -> (MeshId, MaterialId) {
+        match (self.kit.joined(pieces), self.kit.surface) {
+            (Some(mesh), Some(surface)) => (self.keep(world, &mesh), surface),
+            _ => (self.mesh(world, own.0), own.1),
+        }
+    }
+
+    /// Takes the kit's models and builds the room again with them.
+    pub fn stock(&mut self, world: &mut World, release: Release, game: &Game) {
+        self.clear(world);
+        self.kit.stock(world, release);
+        self.begin(world, game);
     }
 
     /// Builds `game`'s room.
@@ -250,6 +276,7 @@ impl Stage {
             }
         }
         self.door(world, room);
+        self.dress(world, room);
         for thing in game.things() {
             let shown = self.thing(world, room, thing);
             self.things.push(shown);
@@ -319,11 +346,113 @@ impl Stage {
             } else {
                 (palette.boards, palette.brick)
             };
-            for (shaper, material) in [(top, over), (body, below)] {
-                let mesh = self.mesh(world, shaper);
-                self.solids
-                    .push(Drawn::new(world, instance(mesh, material, Mat4::IDENTITY)));
+            let mesh = self.mesh(world, body);
+            self.solids
+                .push(Drawn::new(world, instance(mesh, below, Mat4::IDENTITY)));
+            // The kit's boards lie along X; where they run the other way, they are turned.
+            let pieces = floorboards(long, wide, boards);
+            let laid = self.kit.surface.is_some();
+            let (mesh, material) = self.fitted(world, &pieces, (top, over));
+            let place = if !laid {
+                Mat4::IDENTITY
+            } else if along_x {
+                Mat4::from_translation(Vec3::new(from.x, to.y, from.z))
+            } else {
+                Mat4::from_translation(Vec3::new(from.x, to.y, to.z))
+                    * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2)
+            };
+            self.solids
+                .push(Drawn::new(world, instance(mesh, material, place)));
+        }
+    }
+
+    /// Brackets under the ledges, and what hangs on the bricks: only looks, and nothing that could
+    /// be taken for ground, so it keeps off the plaster and out of the way.
+    #[allow(clippy::cast_possible_truncation)]
+    fn dress(&mut self, world: &mut World, room: &Room) {
+        let Some(surface) = self.kit.surface else {
+            return;
+        };
+        let sides = [Side::Back, Side::Left, Side::Right].map(|side| (side, room.wall(side)));
+        let bracket = self.kit.joined(&[("ledge.bracket", Vec3::ONE, Vec3::ZERO)]);
+        let bracket = bracket.map(|mesh| self.keep(world, &mesh));
+        for (side, wall) in &sides {
+            let mut hung: Vec<(MeshId, Mat4)> = Vec::new();
+            let place = |u: f32, v: f32| {
+                let at = wall.point(shade_sim::math::p2(f64::from(u), f64::from(v)), 0.0);
+                Mat4::from_cols(
+                    vec3(wall.right).extend(0.0),
+                    Vec3::Y.extend(0.0),
+                    vec3(wall.normal).extend(0.0),
+                    vec3(at).extend(1.0),
+                )
+            };
+            // What a ledge covers of this wall: from, to, its underside and its top.
+            let covers = room.solids.iter().filter_map(|solid| {
+                let corners = [solid.from, solid.to].map(|p| wall.foot(p));
+                let near = corners[0].1.min(corners[1].1);
+                let (a, b) = (corners[0].0.u as f32, corners[1].0.u as f32);
+                (solid.look != "floor" && near < 0.05).then_some((
+                    a.min(b),
+                    a.max(b),
+                    solid.from.y as f32,
+                    solid.to.y as f32,
+                ))
+            });
+            let covers: Vec<_> = covers.collect();
+            if room.plaster.contains(side) {
+                continue;
             }
+            for &(from, to, under, _) in &covers {
+                // High enough to walk beneath.
+                if let (Some(bracket), true) = (bracket, under > 1.95 && to - from > 0.6) {
+                    hung.extend([from + 0.2, to - 0.2].map(|u| (bracket, place(u, under))));
+                }
+            }
+            let door = (*side == room.door).then(|| {
+                let (a, b) = (wall.foot(room.goal.0).0.u, wall.foot(room.goal.1).0.u);
+                (a.min(b) as f32 - 0.5, a.max(b) as f32 + 0.5)
+            });
+            let window = room.things.iter().find_map(|thing| match &thing.fitting {
+                Some(Fitting::Window { opening, .. }) if wall.foot(opening[0]).1.abs() < 1e-6 => {
+                    let (a, b) = (wall.foot(opening[0]).0.u, wall.foot(opening[2]).0.u);
+                    Some((a.min(b) as f32 - 0.8, a.max(b) as f32 + 0.8))
+                }
+                _ => None,
+            });
+            let long = wall.to.u as f32;
+            let mut next = 1.3;
+            for (i, name) in ["dress.tools", "dress.shelf", "dress.mask"]
+                .iter()
+                .enumerate()
+            {
+                let height = [1.65, 1.55, 1.85][i];
+                let mut spots = (0..20_u8).map(|step| next + 0.25 * f32::from(step));
+                let free = spots.find(|&u| {
+                    let clear = |span: &(f32, f32)| u + 0.6 < span.0 || u - 0.6 > span.1;
+                    u < long - 0.8
+                        && door.iter().chain(&window).all(clear)
+                        && covers.iter().all(|&(a, b, under, top)| {
+                            clear(&(a, b)) || height + 0.7 < under || height - 0.4 > top
+                        })
+                });
+                let Some(u) = free else { continue };
+                next = u + 1.5;
+                if let Some(mesh) = self.kit.joined(&[(*name, Vec3::ONE, Vec3::ZERO)]) {
+                    hung.push((self.keep(world, &mesh), place(u, height)));
+                }
+            }
+            // It is seen when its wall is.
+            let drawn = hung.into_iter().map(|(mesh, place)| {
+                let mut shown = instance(mesh, surface, place);
+                shown.shadow = ShadowCasting::NONE;
+                Drawn::new(world, shown)
+            });
+            self.panes.push(Pane {
+                drawn: drawn.collect(),
+                origin: vec3(wall.origin),
+                normal: vec3(wall.normal),
+            });
         }
     }
 
@@ -503,13 +632,13 @@ impl Stage {
             let middle = Mat4::from_translation((from + to) / 2.0);
             frame.block(middle, (to - from) / 2.0, 0.008, 0.0, 5);
         }
-        let palette = &self.kit.palette;
-        let looks = [(light, palette.way), (frame, palette.timber)];
-        let drawn = looks
-            .map(|(shaper, material)| {
-                let mesh = self.mesh(world, shaper);
-                Drawn::new(world, instance(mesh, material, place))
-            })
+        let (way, timber) = (self.kit.palette.way, self.kit.palette.timber);
+        let light = self.mesh(world, light);
+        let size = Vec3::new(width / 0.95, 1.0, 1.0);
+        let (frame, wood) =
+            self.fitted(world, &[("door.frame", size, Vec3::ZERO)], (frame, timber));
+        let drawn = [(light, way), (frame, wood)]
+            .map(|(mesh, material)| Drawn::new(world, instance(mesh, material, place)))
             .into();
         self.panes.push(Pane {
             drawn,
@@ -535,8 +664,10 @@ impl Stage {
                     let mut plate = Shaper::new(1.0);
                     plate.bar(Vec3::ZERO, Vec3::Y * 0.035, (1.12, 1.08), 40);
                     plate.bar(Vec3::ZERO, Vec3::Y * 0.05, (0.09, 0.07), 12);
-                    let mesh = self.mesh(world, plate);
-                    let mut shown = instance(mesh, self.kit.palette.iron, place);
+                    let iron = self.kit.palette.iron;
+                    let table = [("turntable", Vec3::ONE, Vec3::ZERO)];
+                    let (mesh, iron) = self.fitted(world, &table, (plate, iron));
+                    let mut shown = instance(mesh, iron, place);
                     shown.shadow = ShadowCasting::NONE;
                     layers.push(Drawn::new(world, shown));
                 }
@@ -560,6 +691,9 @@ impl Stage {
                     Mat4::from_translation(from.lerp(to, *at as f32)),
                 );
                 let mut bar = Shaper::new(1.0);
+                let mut pieces: Vec<Placed> = Vec::new();
+                // Where the kit's pieces are laid out: a rail's run along X from here.
+                let mut layout = Mat4::IDENTITY;
                 let along = (to - from).normalize_or(Vec3::Y);
                 if along.y > 0.5 {
                     bar.bar(
@@ -568,8 +702,15 @@ impl Stage {
                         (0.025, 0.025),
                         10,
                     );
+                    let foot = Vec3::new(from.x, 0.0, from.z - 0.1);
+                    pieces.push(("lamp.pole", Vec3::ONE.with_y(to.y + 0.3), foot));
                 } else {
                     let up = Vec3::Y * 0.17;
+                    let long = from.distance(to);
+                    layout = Mat4::from_translation(from + up)
+                        * Mat4::from_rotation_y((-along.z).atan2(along.x));
+                    let size = Vec3::ONE.with_x(long + 0.5);
+                    pieces.push(("rail.bar", size, Vec3::X * -0.25));
                     bar.bar(
                         from + up - along * 0.25,
                         to + up + along * 0.25,
@@ -579,13 +720,19 @@ impl Stage {
                     // Hung from above, where the ceiling would be.
                     #[allow(clippy::cast_possible_truncation)]
                     let top = room.size.y as f32;
-                    for end in [from, to] {
+                    for (end, at) in [(from, 0.0), (to, long)] {
                         let end = end + up;
                         bar.bar(end, Vec3::new(end.x, top, end.z), (0.010, 0.010), 6);
+                        let high = Vec3::ONE.with_y((top - end.y).max(0.1));
+                        pieces.push(("rail.hanger", high, Vec3::X * at));
                     }
                 }
-                let mesh = self.mesh(world, bar);
-                let mut shown = instance(mesh, self.kit.palette.iron, Mat4::IDENTITY);
+                let iron = self.kit.palette.iron;
+                if self.kit.surface.is_none() {
+                    layout = Mat4::IDENTITY;
+                }
+                let (mesh, iron) = self.fitted(world, &pieces, (bar, iron));
+                let mut shown = instance(mesh, iron, layout);
                 shown.shadow = ShadowCasting::NONE;
                 layers.push(Drawn::new(world, shown));
                 Shown { layers, moving }
@@ -620,7 +767,7 @@ impl Stage {
             Vec3::Y * tall,
             false,
         );
-        let mut frame = Shaper::new(1.0);
+        let mut own_frame = Shaper::new(1.0);
         for (from, to) in [
             (
                 Vec3::new(-0.08, -0.08, -0.1),
@@ -636,7 +783,7 @@ impl Stage {
                 Vec3::new(wide, tall + 0.08, 0.05),
             ),
         ] {
-            frame.block(
+            own_frame.block(
                 Mat4::from_translation((from + to) / 2.0),
                 (to - from) / 2.0,
                 0.008,
@@ -655,38 +802,42 @@ impl Stage {
                 7 + u32::from(i),
             );
         }
-        let mut pull = Shaper::new(1.0);
-        pull.bar(handle, handle + Vec3::Y * 0.9, (0.03, 0.025), 10);
-        pull.bar(
+        let mut own_pull = Shaper::new(1.0);
+        own_pull.bar(handle, handle + Vec3::Y * 0.9, (0.03, 0.025), 10);
+        own_pull.bar(
             handle + Vec3::Y * 0.9 - right * 0.14,
             handle + Vec3::Y * 0.9 + right * 0.14,
             (0.022, 0.022),
             8,
         );
-        let palette = &self.kit.palette;
-        let looks = [
-            (sky, palette.moon, place, false),
-            (frame, palette.timber, place, false),
-            (pull, palette.brass, Mat4::IDENTITY, true),
-        ];
-        let timber = palette.timber;
-        let layers = looks
-            .map(|(shaper, material, place, casts)| {
-                let mesh = self.mesh(world, shaper);
-                Drawn::of(
-                    world,
-                    Layer {
-                        mesh,
-                        material,
-                        casts,
-                    },
-                    place,
-                )
-            })
-            .into();
+        let (moon, timber, brass) = {
+            let palette = &self.kit.palette;
+            (palette.moon, palette.timber, palette.brass)
+        };
+        let size = Vec3::new(wide, tall, 1.0);
+        let sky = (self.mesh(world, sky), moon);
+        let frame = [("window.frame", size, Vec3::ZERO)];
+        let frame = self.fitted(world, &frame, (own_frame, timber));
+        let pull = [("window.pull", Vec3::ONE, handle)];
+        let pull = self.fitted(world, &pull, (own_pull, brass));
+        let leaf = self.fitted(world, &[("window.leaf", size, Vec3::ZERO)], (leaf, timber));
+        let layers = [
+            (sky, place, false),
+            (frame, place, false),
+            (pull, Mat4::IDENTITY, true),
+        ]
+        .map(|((mesh, material), place, casts)| {
+            let layer = Layer {
+                mesh,
+                material,
+                casts,
+            };
+            Drawn::of(world, layer, place)
+        })
+        .into();
         let leaf = Layer {
-            mesh: self.mesh(world, leaf),
-            material: timber,
+            mesh: leaf.0,
+            material: leaf.1,
             casts: false,
         };
         let moving = [Drawn::of(world, leaf, place), Drawn::of(world, leaf, place)].into();
@@ -839,6 +990,40 @@ fn pressed(at: Vec3, normal: Vec3, share: f32, yaw: f32) -> Mat4 {
         Vec3::Z + normal * (normal.z * less),
     );
     Mat4::from_translation(at) * Mat4::from_mat3(squeeze) * Mat4::from_rotation_y(yaw)
+}
+
+/// The kit's boards for a floor `long` and `wide`, from its corner: rows of lengths no longer than
+/// a board, the joints of one row beside the boards of the next.
+fn floorboards(long: f32, wide: f32, rows: u32) -> Vec<Placed<'static>> {
+    const NAMES: [&str; 4] = [
+        "floor.board.0",
+        "floor.board.1",
+        "floor.board.2",
+        "floor.board.3",
+    ];
+    let mut pieces = Vec::new();
+    #[allow(clippy::cast_precision_loss)]
+    let breadth = wide / rows as f32;
+    for row in 0..rows {
+        #[allow(clippy::cast_precision_loss)]
+        let across = (row as f32 + 0.5) * breadth;
+        // Every other row begins with a shorter board.
+        let mut at = 0.0;
+        let mut next = if row % 2 == 0 { 2.0 } else { 1.1 };
+        let mut i = row as usize * 3;
+        while at < long - 0.01 {
+            // Not a stub at the end.
+            let left = long - at;
+            let length = if left < next + 0.4 { left } else { next };
+            let size = Vec3::new(length / 2.0, 1.0, breadth / 0.24);
+            let middle = Vec3::new(at + length / 2.0, 0.0, across);
+            pieces.push((NAMES[i % 4], size, middle));
+            at += length;
+            next = 2.0;
+            i += 1;
+        }
+    }
+    pieces
 }
 
 /// The middle of what one takes hold of, for a mark above it.

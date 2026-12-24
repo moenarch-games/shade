@@ -1,0 +1,47 @@
+name: Survey
+
+# Forges several hundred rooms of every level, started by hand: what is thrown away and why, how long
+# the solutions and the forging are, natively and as wasm32. A room whose solution does not replay, or
+# that somebody leaves without touching anything, fails it. Validate does the same for thirty.
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: First seed
+        default: "2001"
+      to:
+        description: Last seed
+        default: "2300"
+      wasm_to:
+        description: Last seed as wasm32
+        default: "2040"
+
+permissions:
+  contents: read
+
+jobs:
+  rooms:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        level: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    env:
+      LEVEL: ${{ matrix.level }}
+      FROM: ${{ inputs.from }}
+      TO: ${{ inputs.to }}
+      WASM_TO: ${{ inputs.wasm_to }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add wasm32-wasip1
+      - run: cargo build --release -p shade-sim --example forge --locked
+      - run: cargo build --release -p shade-sim --example forge --locked --target wasm32-wasip1
+      - name: Native
+        run: target/release/examples/forge rooms "$LEVEL" "$FROM" "$TO" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - name: wasm32
+        run: >-
+          node --no-warnings scripts/wasi-run.mjs target/wasm32-wasip1/release/examples/forge.wasm
+          rooms "$LEVEL" "$FROM" "$WASM_TO" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash

@@ -22,5 +22,6 @@ the pitch and the commands.
 - `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`, `cargo test --workspace --locked`
 - `scripts/cross-build-hashes.sh` after a change to the simulation
 - `cargo run --release -p shade-sim --example forge -- rooms LEVEL FROM TO` after a change to rules, props or the forge: what was thrown away and why, how long solutions are, how long forging takes, and whether every solution replays. `show LEVEL SEED` prints one room and its solution.
+- `gh workflow run survey.yml` forges three hundred rooms of every level on GitHub, for numbers that mean something.
 - `cargo run --release -p shade-client -- --room 3 --way --frames 400 --every 50 --screenshot shot.png` plays the forge's solution offscreen and writes pictures; without a GPU set `WGPU_FORCE_FALLBACK_ADAPTER=1`. Look at them after a change to the client.
 - `scripts/build-web.sh && node scripts/check-web.mjs OUT` after a change to the page: the first room, solved in headless Chromium on the WebGL 2 lane.

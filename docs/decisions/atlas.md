@@ -32,9 +32,11 @@ What works today is described in the [README](../../README.md).
   walls play.
 - **Q2** Where may one step out? Interim: while standing still or walking on something in the wall, where
   the room has a floor no more than 1.3 m below the feet and space for the body. Recommended to keep.
-- **Q3** What does the player's own shadow do? Interim: in the room the player casts a faint shadow that is
-  not ground, and as a shadow no body is left in the room. Recommended to keep; a player who is their own
-  stepping stone would be a good idea for a later room, not a rule from the start.
+- **Q3** What does the player's own shadow do? Interim: in the room the player throws a shadow on the
+  floor and on brick, but none on plaster, because every shadow on plaster is ground and theirs is not.
+  Where one could step in, the figure's outline stands faintly on the wall instead. As a shadow no body is
+  left in the room. Recommended to keep; a player who is their own stepping stone would be a good idea
+  for a later room, not a rule from the start.
 - **Q4** What about soft edges? Interim: edges are drawn a little soft (at most 2.5 cm), and the ground is
   where the edge is half dark. Recommended to keep soft edges narrow, whatever the lamp's size: a wide
   one could not say where one may stand.

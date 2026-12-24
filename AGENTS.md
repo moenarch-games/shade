@@ -10,6 +10,9 @@ the pitch and the commands.
 - A light that would reach a point and is blocked makes it solid; a point no light would reach is solid too. `Shadows::is_solid` is that rule, `tests/projection.rs` checks it against cases worked out by hand.
 - `forge` makes rooms from a seed and a level: it draws candidates and tests them. `plan` says what a shadow can reach on a wall without playing, `bot` carries a solution out in the real game. Only what the bot has solved is handed out. A room is plain data, so a person can write one as well.
 - The simulation is deterministic: 60 ticks a second, no clock, no ambient randomness, `libm` for transcendental functions (`crates/shade-sim/clippy.toml` refuses the standard library's). `scripts/cross-build-hashes.sh` checks that native and `wasm32` forge and play alike.
+- `shade-client` shows a running game and holds no rules: `play` turns the player's keys into the simulation's input and draws between two ticks, `stage` lays a room out, `painter` paints the plaster walls from `Shadows` into textures, `gpu` draws with render-engine on WebGPU, Vulkan and so on or through the page's WebGL 2 mirror (`web/webgl.js`).
+- `painter`'s test compares its texels with `Shadows::is_solid`: the line where a painted edge is half dark is the edge one stands on. The engine's own shadow maps fall on floors and brick, never on plaster.
+- A plaster wall takes no player shadow, no bloom and no ambient occlusion: nothing may look like ground that is none.
 - `props.json` is written by `scripts/gen-props.py`. What collides, what casts a shadow and what is drawn must have one source.
 - Reusable physics, rendering, audio, input and settings belong in their own repositories, pinned by commit in `Cargo.toml`. Report what they lack there; keep a workaround here small and name its issue.
 - `docs/decisions/atlas.md` separates the owner's decisions from open questions. Do not record your own choice as decided.
@@ -19,3 +22,5 @@ the pitch and the commands.
 - `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`, `cargo test --workspace --locked`
 - `scripts/cross-build-hashes.sh` after a change to the simulation
 - `cargo run --release -p shade-sim --example forge -- rooms LEVEL FROM TO` after a change to rules, props or the forge: what was thrown away and why, how long solutions are, how long forging takes, and whether every solution replays. `show LEVEL SEED` prints one room and its solution.
+- `cargo run --release -p shade-client -- --room 3 --way --frames 400 --every 50 --screenshot shot.png` plays the forge's solution offscreen and writes pictures; without a GPU set `WGPU_FORCE_FALLBACK_ADAPTER=1`. Look at them after a change to the client.
+- `scripts/build-web.sh && node scripts/check-web.mjs OUT` after a change to the page: the first room, solved in headless Chromium on the WebGL 2 lane.

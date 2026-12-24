@@ -1,0 +1,518 @@
+//! A player that carries out a plan in the real game, one [`Input`] a tick: what it does, a person
+//! can do. It sees what a person sees and aims as roughly.
+
+use crate::game::{Game, Input, Mode};
+use crate::math::{P3, p3};
+use crate::plan::{self, Hop};
+use crate::props::Handling;
+use crate::room::{Fitting, Thing};
+use std::collections::VecDeque;
+
+/// One thing to do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Act {
+    /// Bring a thing to a place, turned so many eighths in all.
+    Put { thing: usize, at: P3, turn: u8 },
+    /// Crank a rail lamp to a share of its way.
+    Crank { thing: usize, at: f64 },
+    /// Open or close a window's shutter.
+    Shutter { thing: usize },
+    /// Go through a wall from one solid onto another.
+    Cross { from: usize, onto: usize },
+    /// Walk to a place on the floor one is on.
+    Walk { to: P3 },
+}
+
+/// The act that could not be done, by its number, and why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stuck {
+    pub act: usize,
+    pub why: &'static str,
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Walk(VecDeque<P3>),
+    /// Turn to face a point.
+    Face(P3, u8),
+    Hold,
+    Turn,
+    /// Push what is held along these places of its foot.
+    Push(VecDeque<P3>),
+    Crank(f64),
+    Shutter,
+    /// Work out the crossing with things as they are now.
+    Look {
+        from: usize,
+        onto: usize,
+    },
+    In,
+    Hop(Hop, bool),
+    Out,
+    Wait(u16),
+}
+
+/// See the module.
+#[derive(Clone, Debug)]
+pub struct Bot {
+    acts: VecDeque<Act>,
+    done: usize,
+    steps: VecDeque<Step>,
+    last: Input,
+    /// Ticks spent on the step.
+    spent: u32,
+}
+
+/// The longest a step may take.
+const PATIENCE: u32 = 900;
+
+#[allow(clippy::cast_possible_truncation)]
+fn hundredths(value: f64) -> i8 {
+    (value * 100.0).round().clamp(-100.0, 100.0) as i8
+}
+
+/// Steering towards `off` away: full speed, and slower at the end.
+fn steer(off: P3) -> Input {
+    let length = off.length().max(1e-6);
+    let speed = (length / 0.2).min(1.0) / length;
+    Input {
+        x: hundredths(off.x * speed),
+        z: hundredths(off.z * speed),
+        ..Input::default()
+    }
+}
+
+fn flat(p: P3) -> P3 {
+    p3(p.x, 0.0, p.z)
+}
+
+impl Bot {
+    #[must_use]
+    pub fn new(acts: impl IntoIterator<Item = Act>) -> Self {
+        Self {
+            acts: acts.into_iter().collect(),
+            done: 0,
+            steps: VecDeque::new(),
+            last: Input::default(),
+            spent: 0,
+        }
+    }
+
+    /// The input for the next tick; none when everything is done.
+    ///
+    /// # Errors
+    ///
+    /// If it cannot go on.
+    pub fn next(&mut self, game: &Game) -> Result<Option<Input>, Stuck> {
+        loop {
+            let act = self.done.saturating_sub(1);
+            let stuck = |why| Stuck { act, why };
+            let Some(step) = self.steps.front_mut() else {
+                let Some(act) = self.acts.pop_front() else {
+                    return Ok(None);
+                };
+                self.done += 1;
+                self.steps = prepare(game, act)
+                    .map_err(|why| Stuck {
+                        act: self.done - 1,
+                        why,
+                    })?
+                    .into();
+                self.spent = 0;
+                continue;
+            };
+            self.spent += 1;
+            if self.spent > PATIENCE {
+                return Err(stuck("it takes too long"));
+            }
+            let input = match advance(step, game, self.last, self.spent) {
+                Ok(Some(input)) => input,
+                Ok(None) => {
+                    let step = self.steps.pop_front();
+                    self.spent = 0;
+                    if let Some(Step::Look { from, onto }) = step {
+                        let way =
+                            plan::crossing(game.room(), game.walls(), game.things(), from, onto)
+                                .ok_or_else(|| stuck("the way is gone"))?;
+                        let route = walk(game, way.stand).map_err(stuck)?;
+                        let hops = way.hops.into_iter().map(|hop| Step::Hop(hop, false));
+                        let steps = [Step::Walk(route), Step::Wait(6), Step::In];
+                        self.steps = steps
+                            .into_iter()
+                            .chain(hops)
+                            .chain([Step::Wait(4), Step::Out])
+                            .collect();
+                    }
+                    continue;
+                }
+                Err(why) => return Err(stuck(why)),
+            };
+            self.last = input;
+            return Ok(Some(input));
+        }
+    }
+}
+
+/// A way for the player on the floor it stands on.
+fn walk(game: &Game, to: P3) -> Result<VecDeque<P3>, &'static str> {
+    let me = game.figure().at;
+    let to = p3(to.x, me.y, to.z);
+    let floors = plan::surfaces(game.room(), None);
+    let floor = floors
+        .iter()
+        .filter(|floor| floor.holds(me))
+        .max_by(|a, b| a.to.y.total_cmp(&b.to.y))
+        .ok_or("it stands on no floor")?;
+    let size = game.room().size;
+    // Not over an edge, but close to the room's walls.
+    let on = |p: P3| {
+        let low = |p: f64, edge: f64| edge < 0.05 || p > edge + 0.3;
+        let high = |p: f64, edge: f64, wall: f64| edge > wall - 0.05 || p < edge - 0.3;
+        low(p.x, floor.from.x)
+            && low(p.z, floor.from.z)
+            && high(p.x, floor.to.x, size.x)
+            && high(p.z, floor.to.z, size.z)
+    };
+    // Where one stands is free, however close.
+    let free = |p: P3| {
+        (p - me).length() < 0.25
+            || on(p) && plan::is_free(game.room(), game.things(), p, 0.3, game.held())
+    };
+    plan::route(size, me, to, free)
+        .map(Into::into)
+        .ok_or("no way there")
+}
+
+fn prepare(game: &Game, act: Act) -> Result<Vec<Step>, &'static str> {
+    match act {
+        Act::Walk { to } => Ok(vec![Step::Walk(walk(game, to)?)]),
+        Act::Cross { from, onto } => Ok(vec![Step::Look { from, onto }]),
+        Act::Crank { thing, at } => {
+            let grip = game.things()[thing].grip();
+            let steps = [Step::Face(grip, 0), Step::Hold, Step::Crank(at), Step::Hold];
+            Ok([Step::Walk(beside(game, grip, 0.55)?)]
+                .into_iter()
+                .chain(steps)
+                .collect())
+        }
+        Act::Shutter { thing } => {
+            let grip = game.things()[thing].grip();
+            let steps = [Step::Face(grip, 0), Step::Shutter];
+            Ok([Step::Walk(beside(game, grip, 0.55)?)]
+                .into_iter()
+                .chain(steps)
+                .collect())
+        }
+        Act::Put { thing, at, turn } => {
+            if game.things()[thing].prop().handling == Handling::Carry {
+                carry(game, thing, at)
+            } else {
+                push(game, thing, at, turn)
+            }
+        }
+    }
+}
+
+const AROUND: [(f64, f64); 8] = [
+    (0.0, 1.0),
+    (1.0, 0.0),
+    (-1.0, 0.0),
+    (0.0, -1.0),
+    (0.707, 0.707),
+    (-0.707, 0.707),
+    (0.707, -0.707),
+    (-0.707, -0.707),
+];
+
+/// A way to within `distance` of a point.
+fn beside(game: &Game, point: P3, distance: f64) -> Result<VecDeque<P3>, &'static str> {
+    let spots = AROUND.map(|(x, z)| point + p3(x * distance, 0.0, z * distance));
+    let mut ways = spots.iter().filter_map(|&spot| walk(game, spot).ok());
+    ways.next().ok_or("no way beside it")
+}
+
+fn carry(game: &Game, thing: usize, at: P3) -> Result<Vec<Step>, &'static str> {
+    let from = game.things()[thing].at;
+    let first = beside(game, from, 0.6)?;
+    // The spot is chosen as if the player were there already; the way is found when it is.
+    let spot = AROUND
+        .iter()
+        .map(|&(x, z)| at + p3(x * 0.6, 0.0, z * 0.6))
+        .map(|p| p3(p.x, game.figure().at.y, p.z))
+        .find(|&spot| {
+            plan::is_free(game.room(), game.things(), spot, 0.3, Some(thing))
+                && walk(game, spot).is_ok()
+        })
+        .ok_or("nowhere to set it down from")?;
+    Ok(vec![
+        Step::Walk(first),
+        Step::Face(from, 0),
+        Step::Hold,
+        Step::Walk([spot].into()),
+        Step::Face(at, 0),
+        Step::Hold,
+    ])
+}
+
+fn push(game: &Game, thing: usize, at: P3, turn: u8) -> Result<Vec<Step>, &'static str> {
+    let room = game.room();
+    let now = &game.things()[thing];
+    let turns = (8 + turn % 8 - now.turn % 8) % 8;
+    let (x, z) = plan::extent(now);
+    let sides = if x > z {
+        [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)]
+    } else {
+        [(0.0, 1.0), (0.0, -1.0), (1.0, 0.0), (-1.0, 0.0)]
+    };
+    let mut things = game.things().to_vec();
+    things[thing].turn = turn;
+    // Every way it passes when it is turned here.
+    let swings = (0..=turns).all(|step| {
+        let mut things = things.clone();
+        things[thing].turn = (now.turn + step) % 8;
+        plan::stands(room, &things, thing, 0.03)
+    });
+    if !swings {
+        return Err("no room to turn it");
+    }
+    let mut why = "no side to push it from";
+    for (sx, sz) in sides {
+        let reach = if turns > 0 {
+            let far = (x * x + z * z).sqrt() + 0.3;
+            if far - x.max(z) > 0.66 || (sx * x + sz * z).abs() < x.max(z) - 1e-9 {
+                continue;
+            }
+            far
+        } else {
+            (sx * x + sz * z).abs() + 0.42
+        };
+        let hand = p3(sx * reach, 0.0, sz * reach);
+        let Ok(first) = walk(game, now.at + hand) else {
+            continue;
+        };
+        let free = |p: P3| {
+            let mut moved: Thing = things[thing].clone();
+            moved.at = p;
+            let mut all = things.clone();
+            all[thing] = moved;
+            plan::stands(room, &all, thing, 0.03)
+                && plan::is_free(room, &all, p + hand, 0.29, Some(thing))
+                && room
+                    .solids
+                    .iter()
+                    .any(|solid| (solid.to.y - p.y).abs() < 0.01 && solid.covers(p + hand, -0.05))
+        };
+        let Some(way) = plan::route(room.size, now.at, at, free) else {
+            why = "no way to push it there";
+            continue;
+        };
+        let mut steps = vec![Step::Walk(first), Step::Face(now.at, 0), Step::Hold];
+        steps.extend((0..turns).map(|_| Step::Turn));
+        steps.extend([Step::Push(way.into()), Step::Hold]);
+        return Ok(steps);
+    }
+    Err(why)
+}
+
+/// The step's next input; none when it is done.
+fn advance(
+    step: &mut Step,
+    game: &Game,
+    last: Input,
+    spent: u32,
+) -> Result<Option<Input>, &'static str> {
+    let me = game.figure();
+    let press = |input: Input, was: bool| if was { Input::default() } else { input };
+    match step {
+        Step::Wait(ticks) => {
+            if *ticks == 0 {
+                return Ok(None);
+            }
+            *ticks -= 1;
+            Ok(Some(Input::default()))
+        }
+        Step::Walk(way) => {
+            while let Some(&next) = way.front() {
+                let off = flat(next - me.at);
+                let near = if way.len() > 1 { 0.12 } else { 0.05 };
+                if off.length() > near {
+                    return Ok(Some(steer(off)));
+                }
+                way.pop_front();
+            }
+            Ok(None)
+        }
+        Step::Face(point, ticks) => {
+            let off = flat(*point - me.at);
+            let length = off.length().max(1e-6);
+            let ahead = f64::from(me.facing.0) * off.x + f64::from(me.facing.1) * off.z;
+            if ahead > 0.98 * length || *ticks > 6 {
+                return Ok(None);
+            }
+            *ticks += 1;
+            Ok(Some(steer(off * (0.03 / length))))
+        }
+        Step::Hold => {
+            if last.hold {
+                return Ok(None);
+            }
+            Ok(Some(Input {
+                hold: true,
+                ..Input::default()
+            }))
+        }
+        Step::Shutter => {
+            if last.hold {
+                return Ok(None);
+            }
+            Ok(Some(Input {
+                hold: true,
+                ..Input::default()
+            }))
+        }
+        Step::Turn => {
+            if last.turn {
+                return if spent > 1 {
+                    Ok(None)
+                } else {
+                    Ok(Some(Input::default()))
+                };
+            }
+            Ok(Some(Input {
+                turn: true,
+                ..Input::default()
+            }))
+        }
+        Step::Push(way) => {
+            let held = game.held().ok_or("it holds nothing")?;
+            while let Some(&next) = way.front() {
+                let off = flat(next - game.things()[held].at);
+                let near = if way.len() > 1 { 0.08 } else { 0.03 };
+                if off.length() > near {
+                    return Ok(Some(steer(off)));
+                }
+                way.pop_front();
+            }
+            Ok(None)
+        }
+        Step::Crank(to) => {
+            let held = game.held().ok_or("it holds no crank")?;
+            let Some(Fitting::Rail {
+                from, to: end, at, ..
+            }) = &game.things()[held].fitting
+            else {
+                return Err("it holds no crank");
+            };
+            let along = *end - *from;
+            if (*at - *to).abs() * along.length() < 0.03 {
+                return Ok(None);
+            }
+            let way = (*to - *at).signum();
+            let sign = |v: f64| if v.abs() < 0.1 { 0.0 } else { v.signum() };
+            let z = if along.y.abs() > 0.1 {
+                -sign(along.y)
+            } else {
+                sign(along.z)
+            };
+            Ok(Some(Input {
+                x: hundredths(sign(along.x) * way),
+                z: hundredths(z * way),
+                ..Input::default()
+            }))
+        }
+        Step::Look { .. } => Ok(None),
+        Step::In => match game.mode() {
+            Mode::Wall(_) => Ok(None),
+            Mode::Room if spent > 3 => Err("the wall does not take it in"),
+            Mode::Crossing { .. } => Ok(Some(Input::default())),
+            Mode::Room => Ok(Some(press(
+                Input {
+                    cross: true,
+                    ..Input::default()
+                },
+                last.cross,
+            ))),
+        },
+        Step::Out => match game.mode() {
+            Mode::Room => Ok(None),
+            Mode::Wall(_) if spent > 3 => Err("the wall does not let it out"),
+            Mode::Crossing { .. } => Ok(Some(Input::default())),
+            Mode::Wall(_) => Ok(Some(press(
+                Input {
+                    cross: true,
+                    ..Input::default()
+                },
+                last.cross,
+            ))),
+        },
+        Step::Hop(hop, off) => {
+            if !matches!(game.mode(), Mode::Wall(_)) {
+                return Err("it fell out of the wall");
+            }
+            let at = game.on_wall();
+            let toward = |u: f64| Input {
+                x: hundredths((u - at.u) / 0.15),
+                ..Input::default()
+            };
+            let still = me.velocity.0.abs() < 0.4;
+            if !hop.jump {
+                if me.grounded && (hop.to.u - at.u).abs() < 0.06 && still {
+                    return if (at.v - hop.to.v).abs() < 0.45 {
+                        Ok(None)
+                    } else {
+                        Err("it walked elsewhere")
+                    };
+                }
+                return Ok(Some(toward(hop.to.u)));
+            }
+            if !*off {
+                if me.grounded && (hop.from.u - at.u).abs() < 0.06 && still {
+                    *off = true;
+                    return Ok(Some(Input {
+                        jump: true,
+                        ..toward(hop.to.u)
+                    }));
+                }
+                return Ok(Some(toward(hop.from.u)));
+            }
+            if me.grounded && spent > 8 && !last.jump && me.velocity.1 <= 0.0 {
+                return if (at.v - hop.to.v).abs() < 0.45 {
+                    Ok(None)
+                } else {
+                    Err("it landed elsewhere")
+                };
+            }
+            Ok(Some(toward(hop.to.u)))
+        }
+    }
+}
+
+/// Whether somebody who runs, jumps and crosses about at random for so many ticks, but never lays
+/// a hand on anything, gets out of `room`. The planner says whether that is possible at all; this
+/// asks the real game.
+#[must_use]
+pub fn wanders_out(room: &crate::Room, seed: u64, ticks: u32) -> bool {
+    let mut game = Game::new(room.clone());
+    let mut dice = crate::hash::mix(seed ^ 0x5bd1_e995);
+    let mut input = Input::default();
+    let mut left = 0_u32;
+    for _ in 0..ticks {
+        if left == 0 {
+            dice = crate::hash::mix(dice);
+            let in_wall = matches!(game.mode(), Mode::Wall(_));
+            let way = |bits: u64| [-100, 0, 100, 100, -100][(bits % 5) as usize];
+            input.x = way(dice >> 8);
+            input.z = way(dice >> 16);
+            input.jump = dice >> 24 & 3 != 0;
+            // In the wall it stays a while before it tries to get out.
+            input.cross = dice >> 32 & if in_wall { 7 } else { 1 } == 0;
+            left = 6 + (dice >> 40) as u32 % 40;
+        }
+        left -= 1;
+        game.tick(input);
+        if game.solved() {
+            return true;
+        }
+    }
+    false
+}

@@ -10,7 +10,41 @@ the room you could not walk to.
 
 Rooms are generated from a seed, and each has been solved by a machine before you see it.
 
-The game is being built; what runs today is the simulation in `crates/shade-sim`.
+**Play it in the browser: <https://moenarch-games.github.io/shade/>** (keyboard or gamepad; there are no
+touch controls yet).
+
+## How to play
+
+| | Keyboard | Gamepad |
+| --- | --- | --- |
+| Move | WASD or arrows | left stick |
+| Jump | Space | A |
+| Into the wall, and out | F or Enter | Y |
+| Take hold, let go; pick up, put down | E | X |
+| Turn what you hold | Q | B |
+| Take back a step / start the room over | Z / R | LB / Back |
+| Look from the side | , and . | right stick |
+| Another room / show me the way | N / H | |
+| Menu: volume, keys, seed | Escape | Start |
+
+Every key can be rebound in the menu. A seed is a series of rooms: the same number gives the same rooms on
+every machine, and they get harder as you go.
+
+## Run it
+
+```sh
+cargo run --release -p shade-client                  # a window; add `-- --seed 7 --room 3`
+scripts/build-web.sh && python3 -m http.server -d web/dist   # the page
+```
+
+Linux needs the ALSA headers (`libasound2-dev`).
+
+## How the shadows work
+
+The shadows on a plaster wall are worked out once, as polygons, from the lamps and the outlines of what
+stands before them. The simulation stands on those polygons and the picture is painted from the same ones,
+so what looks like ground is ground. Floors and bricks, where nobody walks as a shadow, take the renderer's
+own soft shadows.
 
 Contributors start at [AGENTS.md](AGENTS.md); what is decided and what is open is in the
 [Decision Atlas](docs/decisions/atlas.md).

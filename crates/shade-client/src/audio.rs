@@ -106,9 +106,10 @@ impl Sounds {
                 Event::SteppedOut => &["wall.out"],
                 Event::Landed => &["land"],
                 Event::TookHold(_) | Event::LetGo(_) | Event::Turned(_) => &["hold"],
-                Event::Shutter(_) => &["shutter"],
+                Event::Shutter(_) | Event::Arrived(_) => &["shutter"],
+                Event::Started(_) => &["hold", "crank"],
                 Event::Refused(_) => &["refused"],
-                Event::Fell => &["back"],
+                Event::Fell | Event::Squeezed => &["back"],
                 Event::Solved => &["solved", "solved.high"],
                 Event::Jumped => &[],
             };

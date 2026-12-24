@@ -2,10 +2,11 @@
 
 use crate::hash::Hasher;
 use crate::math::{P2, P3, p2, p3};
+use crate::motion::Motion;
 use crate::props::Handling;
 use crate::room::{Fitting, Room, Thing};
-use crate::shadow::{Shadows, Wall};
-use crate::{TICK, scene};
+use crate::shadow::{Light, Shadows, Wall};
+use crate::{TICK, ground, scene};
 use physics_engine::BodyId;
 use physics_engine::approximate::{
     Autostep, Body, CharacterMove, CharacterMoveResult, CharacterSettings, Config, ConvexHullDesc,
@@ -80,6 +81,8 @@ pub enum Refusal {
     NoRoom,
     /// Only from the ground.
     MidAir,
+    /// It is on its way already.
+    Running,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,8 +95,14 @@ pub enum Event {
     LetGo(usize),
     Turned(usize),
     Shutter(usize),
+    /// A clockwork goes.
+    Started(usize),
+    /// It has got to the other end.
+    Arrived(usize),
     Refused(Refusal),
     Fell,
+    /// Shadows closed on the shadow-player, and it was put back where it stepped in.
+    Squeezed,
     Solved,
 }
 
@@ -143,6 +152,13 @@ pub struct Game {
     at: P2,
     mode: Mode,
     shadows: Vec<Shadows>,
+    /// What throws them.
+    lights: Vec<Light>,
+    pieces: Vec<Vec<P3>>,
+    /// How far what the shadow-player stands on has carried it in the last tick.
+    borne: P2,
+    /// The speed along the wall of the ground it jumped from, kept until it lands (metres a second).
+    drift: f32,
     /// Counts the changes of the shadows, for who paints them.
     revision: u64,
     solids: World,
@@ -306,6 +322,10 @@ impl Game {
             at: P2::default(),
             mode: Mode::Room,
             shadows: Vec::new(),
+            lights: Vec::new(),
+            pieces: Vec::new(),
+            borne: P2::default(),
+            drift: 0.0,
             revision: 0,
             solids,
             body,
@@ -367,6 +387,38 @@ impl Game {
         &self.shadows
     }
 
+    /// The lights that throw them, by the numbers the shadows know them by.
+    #[must_use]
+    pub fn lights(&self) -> &[Light] {
+        &self.lights
+    }
+
+    /// The convex pieces that throw them, likewise.
+    #[must_use]
+    pub fn pieces(&self) -> &[Vec<P3>] {
+        &self.pieces
+    }
+
+    /// Whether anything goes on by itself just now.
+    #[must_use]
+    pub fn is_moving(&self) -> bool {
+        let mut motions = self.things.iter().filter_map(|thing| thing.motion.as_ref());
+        motions.any(|motion| motion.goes())
+    }
+
+    /// The shadows `early` ticks before the last one played, for who shows moments between two:
+    /// the very projection the player stands on.
+    #[must_use]
+    pub fn shadows_before(&self, early: f64) -> Vec<Shadows> {
+        let (_, lights) = scene::lights_at(&self.things, -early);
+        let mut shadows = self.shadows.clone();
+        for (wall, shadows) in self.walls.iter().zip(&mut shadows) {
+            let moved = |i: usize| lights[i] != self.lights[i];
+            shadows.recast(wall, &lights, &self.pieces, moved);
+        }
+        shadows
+    }
+
     #[must_use]
     pub fn revision(&self) -> u64 {
         self.revision
@@ -421,10 +473,80 @@ impl Game {
     }
 
     fn cast(&mut self) {
-        self.shadows = scene::shadows(&self.room, &self.walls, &self.things);
+        self.lights = scene::lights(&self.things).1;
+        self.pieces = scene::pieces(&self.room, &self.things);
+        let shadows = |wall| Shadows::new(wall, &self.lights, &self.pieces);
+        self.shadows = self.walls.iter().map(shadows).collect();
         self.revision += 1;
         if let Mode::Wall(wall) = self.mode {
             self.settle(wall);
+        }
+    }
+
+    /// Lets what moves by itself go on for a tick, its shadows with it, and the shadow-player with
+    /// the shadow it stands on.
+    fn pass(&mut self, events: &mut Vec<Event>) {
+        let mut stirred = false;
+        for (i, thing) in self.things.iter_mut().enumerate() {
+            let Some(motion) = thing.motion.as_mut().filter(|motion| motion.running) else {
+                continue;
+            };
+            motion.advance(1);
+            stirred = true;
+            if !motion.running {
+                events.push(Event::Arrived(i));
+            }
+        }
+        self.borne = P2::default();
+        if !stirred {
+            return;
+        }
+        let (_, lights) = scene::lights(&self.things);
+        let moved: Vec<bool> = lights
+            .iter()
+            .zip(&self.lights)
+            .map(|(now, was)| now != was)
+            .collect();
+        if !moved.contains(&true) {
+            return;
+        }
+        let inside = match self.mode {
+            Mode::Wall(wall)
+            | Mode::Crossing {
+                wall, into: true, ..
+            } => Some(wall),
+            _ => None,
+        };
+        let bearing = inside.filter(|_| self.figure.grounded).and_then(|wall| {
+            let (plane, shadows) = (&self.walls[wall], &self.shadows[wall]);
+            let spot = ground::under(plane, shadows, &self.lights, &self.pieces, self.at)?;
+            let was = spot.at(plane, &self.lights, &self.pieces)?;
+            Some(spot.at(plane, &lights, &self.pieces)? - was)
+        });
+        self.lights = lights;
+        for (wall, shadows) in self.walls.iter().zip(&mut self.shadows) {
+            shadows.recast(wall, &self.lights, &self.pieces, |i| moved[i]);
+        }
+        self.revision += 1;
+        if let Some(wall) = inside {
+            self.borne = bearing.unwrap_or_default();
+            self.bear(wall, events);
+        }
+    }
+
+    /// Moves the shadow-player with its ground, and out of the way of what moves into it.
+    fn bear(&mut self, wall: usize, events: &mut Vec<Event>) {
+        let (plane, shadows) = (&self.walls[wall], &self.shadows[wall]);
+        let to = self.at + self.borne;
+        let place = ground::make_room(plane, shadows, to)
+            .or_else(|| ground::nearest_free(plane, shadows, to));
+        if let Some(at) = place {
+            self.at = at;
+            self.fill(wall);
+            self.show(wall);
+        } else {
+            events.push(Event::Squeezed);
+            self.thrown_out();
         }
     }
 
@@ -491,7 +613,9 @@ impl Game {
                 (x * x + z * z).sqrt()
             });
             let gap = match handling {
-                Handling::Crank | Handling::Shutter => (off.length() - 0.3).max(0.0),
+                Handling::Crank | Handling::Shutter | Handling::Start => {
+                    (off.length() - 0.3).max(0.0)
+                }
                 _ => boxes.fold(f64::INFINITY, f64::min),
             };
             let toward = off * (-1.0 / off.length().max(0.01));
@@ -601,19 +725,24 @@ impl Game {
             self.wants_jump = GRACE;
         }
         if input.restart && !was.restart {
-            if !self.history.is_empty() {
-                self.history.truncate(1);
-                self.back();
-            }
+            self.over();
             return events;
         }
         if input.rewind && !was.rewind {
             self.back();
             return events;
         }
+        self.pass(&mut events);
         match self.mode {
             Mode::Crossing { wall, into, left } => {
                 self.figure.velocity = Vector::ZERO;
+                if into && self.things.iter().any(|thing| thing.motion.is_some()) {
+                    // On its way in it is a shadow already, and goes with its ground.
+                    self.run(wall, Input::default(), &mut events);
+                    if self.mode == Mode::Room {
+                        return events;
+                    }
+                }
                 self.mode = match (left, into) {
                     (0, true) => Mode::Wall(wall),
                     (0, false) => Mode::Room,
@@ -652,8 +781,8 @@ impl Game {
         events
     }
 
-    /// Puts the things elsewhere from outside the player's hands: what a lamp that swings or a
-    /// cart that rolls would do. A shadow-player goes to the nearest free place or out of the wall.
+    /// Puts the things elsewhere from outside the player's hands, all at once. A shadow-player goes
+    /// to the nearest free place or out of the wall.
     pub fn rearrange(&mut self, things: Vec<Thing>) {
         self.held = None;
         self.riders.clear();
@@ -672,11 +801,28 @@ impl Game {
         }
     }
 
-    /// Takes back the last change.
+    /// Starts the room over: everything where it was at first, the clocks too.
+    fn over(&mut self) {
+        self.history.clear();
+        self.bring_back(Moment {
+            things: self.room.things.clone(),
+            figure: Figure {
+                at: self.room.start,
+                velocity: Vector::ZERO,
+                facing: (0.0, -1.0),
+                grounded: true,
+            },
+        });
+    }
+
+    /// Takes back the last change: what moves by itself is where it was then, and goes on.
     fn back(&mut self) {
-        let Some(moment) = self.history.pop() else {
-            return;
-        };
+        if let Some(moment) = self.history.pop() {
+            self.bring_back(moment);
+        }
+    }
+
+    fn bring_back(&mut self, moment: Moment) {
         self.held = None;
         self.riders.clear();
         self.things = moment.things;
@@ -721,8 +867,19 @@ impl Game {
         events.push(Event::SteppedIn);
     }
 
-    /// Builds the wall's world around the shadow-player.
+    /// Puts the shadow-player into the wall, at rest.
     fn enter(&mut self, wall: usize) {
+        self.fill(wall);
+        self.figure.velocity = Vector::ZERO;
+        self.figure.grounded = true;
+        self.off_ground = 0;
+        self.wants_jump = 0;
+        self.drift = 0.0;
+        self.show(wall);
+    }
+
+    /// Builds the wall's world around the shadow-player.
+    fn fill(&mut self, wall: usize) {
         let plane = self.walls[wall];
         let mut prisms = world();
         let mut fixed = |from: P2, to: P2| {
@@ -756,11 +913,6 @@ impl Game {
         let feet = p3(self.at.u, self.at.v, 0.0);
         let body = character(&mut prisms, SHADOW, feet, 0.96);
         self.prisms = Some((prisms, body));
-        self.figure.velocity = Vector::ZERO;
-        self.figure.grounded = true;
-        self.off_ground = 0;
-        self.wants_jump = 0;
-        self.show(wall);
     }
 
     /// Puts the figure where the shadow is.
@@ -846,14 +998,23 @@ impl Game {
         let Some(i) = self.focus() else {
             return;
         };
-        self.remember();
         let handling = self.things[i].prop().handling;
+        if handling == Handling::Start && self.things[i].motion.is_none_or(|m| m.running) {
+            events.push(Event::Refused(Refusal::Running));
+            return;
+        }
+        self.remember();
         if handling == Handling::Shutter {
             if let Some(Fitting::Window { open, .. }) = &mut self.things[i].fitting {
                 *open = !*open;
             }
             events.push(Event::Shutter(i));
             self.cast();
+            return;
+        }
+        if handling == Handling::Start {
+            self.things[i].motion.as_mut().map(Motion::start);
+            events.push(Event::Started(i));
             return;
         }
         self.held = Some(i);
@@ -1130,21 +1291,40 @@ impl Game {
         velocity.0 = approach(velocity.0, f32::from(input.x) / 100.0 * RUN, PULL * TICK);
         velocity.1 -= FALL * TICK;
         velocity.2 = 0.0;
+        // It has its ground's speed: along the wall until it lands, upwards in the jump.
+        #[allow(clippy::cast_possible_truncation)]
+        let borne = Vector(self.borne.u as f32, self.borne.v as f32, 0.0) * (1.0 / TICK);
+        if was {
+            self.drift = borne.0;
+        }
         let mut rises = false;
         if self.wants_jump > 0 && self.off_ground < GRACE {
-            velocity.1 = LEAP;
+            velocity.1 = LEAP + borne.1.max(0.0);
             self.wants_jump = 0;
             self.off_ground = GRACE;
             rises = true;
             events.push(Event::Jumped);
         }
-        let desired = self.figure.velocity * TICK;
+        let mut desired = self.figure.velocity * TICK;
+        let drifts = (!was || rises) && self.drift != 0.0;
+        if drifts {
+            desired.0 += self.drift * TICK;
+        }
         let step = (self.figure.velocity.1 <= 2.0).then_some(MANTLE);
-        let moved = walk(&mut prisms, body, desired, step);
+        let mut moved = walk(&mut prisms, body, desired, step);
+        if drifts {
+            if (desired.0 - moved.translation.0).abs() > 1e-4 {
+                self.drift = 0.0;
+            }
+            moved.translation.0 -= self.drift * TICK;
+        }
         let centre = prisms.body(body).map_or(Vector::ZERO, |b| b.position);
         self.at = p2(f64::from(centre.0), f64::from(centre.1) - SHADOW.1 / 2.0);
         self.prisms = Some((prisms, body));
         self.after(&moved, was, rises, events);
+        if self.figure.grounded && !was {
+            self.drift = 0.0;
+        }
         if input.x != 0 {
             let right = self.walls[wall].right;
             let sign = f32::from(input.x.signum());
@@ -1174,6 +1354,12 @@ impl Game {
             [at.x, at.y, at.z, f64::from(thing.turn)]
                 .into_iter()
                 .for_each(&mut real);
+            if let Some(motion) = &thing.motion {
+                real(f64::from(motion.clock));
+                real(f64::from(
+                    u8::from(motion.running) + 2 * u8::from(motion.back),
+                ));
+            }
             match &thing.fitting {
                 Some(Fitting::Rail { at, .. }) => real(*at),
                 Some(Fitting::Window { open, .. }) => real(f64::from(u8::from(*open))),

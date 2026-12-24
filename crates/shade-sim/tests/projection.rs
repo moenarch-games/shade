@@ -152,12 +152,12 @@ fn beyond_a_window_s_light_the_wall_is_dark_and_solid() {
             p3(5.0, 5.0, 2.0),
         ]),
     };
-    let shadows = Shadows::new(&wall(), [&window], &[]);
+    let shadows = Shadows::new(&wall(), std::slice::from_ref(&window), &[]);
     assert!(!shadows.is_solid(p2(6.0, 2.5)));
     for (u, v) in [(4.9, 2.5), (7.1, 2.5), (6.0, 1.9), (6.0, 3.1)] {
         assert!(shadows.is_solid(p2(u, v)), "{u} {v}");
     }
     // With a lamp in the room nothing is dark, and the window's patch is not solid either.
-    let shadows = Shadows::new(&wall(), [&window, &lamp(5.0, 1.0, 5.0)], &[]);
+    let shadows = Shadows::new(&wall(), &[window, lamp(5.0, 1.0, 5.0)], &[]);
     assert!(shadows.dark.is_empty());
 }

@@ -147,6 +147,60 @@ impl Convex {
             .fold(f64::INFINITY, f64::min)
     }
 
+    /// How to move the segment from `a` to `b`, widened by `radius`, out of it the shortest way;
+    /// none if they do not overlap.
+    #[must_use]
+    pub fn eject(&self, a: P2, b: P2, radius: f64) -> Option<P2> {
+        // The least overlap among the directions that could part them: across each edge, across
+        // the segment, and between the nearest points of edges and ends (the round corners).
+        let mut least: Option<(f64, P2)> = None;
+        let mut parts = |n: P2| {
+            let along = |p: P2| p.u * n.u + p.v * n.v;
+            let most = self.0.iter().map(|&p| along(p)).fold(f64::MIN, f64::max);
+            let depth = most + radius - along(a).min(along(b));
+            if depth <= 0.0 {
+                return false;
+            }
+            if least.is_none_or(|(best, _)| depth < best - 1e-9) {
+                least = Some((depth, n));
+            }
+            true
+        };
+        for (p, q) in self.edges() {
+            let d = q - p;
+            let length = (d.u * d.u + d.v * d.v).sqrt().max(1e-12);
+            if !parts(p2(d.v / length, -d.u / length)) {
+                return None;
+            }
+        }
+        for n in [p2(1.0, 0.0), p2(-1.0, 0.0)] {
+            if !parts(n) {
+                return None;
+            }
+        }
+        for &p in &self.0 {
+            // The figure's segment is upright.
+            let on = p2(a.u, p.v.clamp(a.v.min(b.v), a.v.max(b.v)));
+            let d = on - p;
+            let length = (d.u * d.u + d.v * d.v).sqrt();
+            if length > 1e-9 && !parts(p2(d.u / length, d.v / length)) {
+                return None;
+            }
+        }
+        least.map(|(depth, n)| p2(n.u * depth, n.v * depth))
+    }
+
+    /// The point of its outline nearest to `p`, and how far that is.
+    #[must_use]
+    pub fn nearest(&self, p: P2) -> (P2, f64) {
+        let on = self.edges().map(|(a, b)| {
+            let q = on_segment(p, a, b);
+            let d = p - q;
+            (q, (d.u * d.u + d.v * d.v).sqrt())
+        });
+        on.min_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or((p, 0.0))
+    }
+
     /// The least and the greatest corner coordinates.
     #[must_use]
     pub fn bounds(&self) -> (P2, P2) {
@@ -162,15 +216,27 @@ impl Convex {
     }
 }
 
-/// How far `p` is from the segment from `a` to `b`.
-fn to_segment(p: P2, a: P2, b: P2) -> f64 {
+/// The point of the segment from `a` to `b` nearest to `p`.
+pub(crate) fn on_segment(p: P2, a: P2, b: P2) -> P2 {
+    let t = share_of(p, a, b);
+    p2(a.u + (b.u - a.u) * t, a.v + (b.v - a.v) * t)
+}
+
+/// How far along the segment from `a` to `b` that point is, 0 to 1.
+pub(crate) fn share_of(p: P2, a: P2, b: P2) -> f64 {
     let (d, off) = (b - a, p - a);
     let length = d.u * d.u + d.v * d.v;
-    let t = if length > 0.0 {
+    if length > 0.0 {
         ((off.u * d.u + off.v * d.v) / length).clamp(0.0, 1.0)
     } else {
         0.0
-    };
+    }
+}
+
+/// How far `p` is from the segment from `a` to `b`.
+fn to_segment(p: P2, a: P2, b: P2) -> f64 {
+    let (d, off) = (b - a, p - a);
+    let t = share_of(p, a, b);
     let (u, v) = (off.u - d.u * t, off.v - d.v * t);
     (u * u + v * v).sqrt()
 }
@@ -197,6 +263,20 @@ mod tests {
         assert_eq!(hull.corners().len(), 4);
         assert!((hull.area() - 4.0).abs() < 1e-12);
         assert!(Convex::hull(vec![p2(0.0, 0.0), p2(1.0, 1.0), p2(2.0, 2.0)]).is_none());
+    }
+
+    #[test]
+    fn a_figure_is_moved_out_the_shortest_way() {
+        let block = square(0.0, 0.0, 2.0);
+        // From above, from the side, and not at all.
+        let up = block.eject(p2(1.0, 2.1), p2(1.0, 3.0), 0.2).unwrap();
+        assert!(up.u.abs() < 1e-9 && (up.v - 0.1).abs() < 1e-9, "{up:?}");
+        let left = block.eject(p2(-0.05, 0.3), p2(-0.05, 1.3), 0.2).unwrap();
+        assert!((left.u + 0.15).abs() < 1e-9 && left.v.abs() < 1e-9);
+        assert!(block.eject(p2(-0.3, 0.3), p2(-0.3, 1.3), 0.2).is_none());
+        // Past the corner the round end is free though both edges' bands overlap it.
+        assert!(block.eject(p2(-0.15, 2.15), p2(-0.15, 3.0), 0.2).is_none());
+        assert_eq!(block.nearest(p2(1.0, 2.5)), (p2(1.0, 2.0), 0.5));
     }
 
     #[test]

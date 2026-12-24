@@ -22,6 +22,8 @@ pub enum Handling {
     Crank,
     /// A shutter that opens and closes.
     Shutter,
+    /// A lamp that goes its way by itself once its clockwork is started.
+    Start,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]

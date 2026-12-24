@@ -10,6 +10,8 @@ HANDLING = {
 }
 # The crank that moves a lamp stands for the lamp; the window's lever stands in nobody's way.
 FITTINGS = {"lamp.mast": "crank", "lamp.rail": "crank"}
+# What moves by itself has its clockwork standing in the room; where its lamp goes is the room's.
+MOTIONS = ["lamp.trolley", "lamp.hoist", "lamp.pendulum", "lamp.turning"]
 TURNS = {"steps", "hand", "arch"}
 
 root = pathlib.Path(__file__).parent.parent
@@ -32,6 +34,8 @@ for name, handling in HANDLING.items():
         props[name]["light"] = asset["light"]
 for name, handling in FITTINGS.items():
     props[name] = {"handling": handling, "boxes": blocks("crank"), "casts": [], "turns": False, "light": [0, 0, 0]}
+for name in MOTIONS:
+    props[name] = {"handling": "start", "boxes": blocks("clockwork" if "clockwork" in assets else "crank"), "casts": [], "turns": False, "light": [0, 0, 0]}
 props["lamp.window"] = {"handling": "shutter", "boxes": [], "casts": [], "turns": False, "light": [0, 0, 0]}
 out = root / "crates/shade-sim/src/props.json"
 text = "{\n" + ",\n".join(f"{json.dumps(k)}: {json.dumps(v)}" for k, v in sorted(props.items())) + "\n}\n"

@@ -795,6 +795,7 @@ fn draft(dice: &mut Dice, level: Level) -> Option<Draft> {
                 fixed: !loose,
                 swivel: loose && level.0 == 5,
                 fitting: None,
+                motion: None,
             };
             if kind == "lamp.mast" {
                 let foot = wall.foot(at).0.u;
@@ -902,5 +903,6 @@ fn shutter(
             handle,
             open: false,
         }),
+        motion: None,
     })
 }

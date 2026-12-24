@@ -23,6 +23,9 @@ What works today is described in the [README](../../README.md).
 - **D6** (owner, 2026-12-24): Shade is built on the owner's stack, as the sister games are: render-engine,
   physics-engine, asset-tooling, game-audio, input-bindings and settings. Foundations are pinned by commit
   and never forked into the game; what they lack is asked for on the owning repository.
+- **D7** (owner, 2026-12-24): "start the moving lights milestone for Shade". From this milestone on, lights
+  move while the player is in the wall; this supersedes D4. How they move, and what that does to the player,
+  is open: Q5 and Q15 onwards.
 
 ## Questions
 
@@ -40,14 +43,19 @@ What works today is described in the [README](../../README.md).
 - **Q4** What about soft edges? Interim: edges are drawn a little soft (at most 2.5 cm), and the ground is
   where the edge is half dark. Recommended to keep soft edges narrow, whatever the lamp's size: a wide
   one could not say where one may stand.
-- **Q5** What happens when the world changes under a shadow-player? Interim: nothing can in this milestone
-  (D4), except by going back a step. The rule is there and tested: the shadow is moved to the nearest free
-  spot of the wall, or thrown out where it stepped in. Recommended to keep for moving lights.
+- **Q5** What happens when the world changes under a shadow-player? Interim: a shadow carries who stands on
+  it, sideways and up and down, exactly as far as the point of the thing goes that throws it; who jumps
+  from it keeps its speed until they land. A shadow that comes from the side or from below shoves them
+  ahead of it. Where that is not possible (between two shadows, against the wall's end) they are squeezed:
+  put on the nearest free spot within half a metre, and else back into the room where they stepped in,
+  with nothing lost. Recommended to keep; being squeezed is rare and costs a few seconds.
 - **Q6** What if something stands where one would step out? Interim: one is put beside it when there is
   room within half a metre, and else stays in the wall with a sign that it is blocked.
-- **Q7** How does one get out of a dead end? Interim: "back" undoes the last change of the room, as often
-  as wanted, and "restart" puts the room back as it was; both always work, in the room and in the wall. A
-  shadow that falls out of the wall is put back where it stepped in. Recommended to keep.
+- **Q7** How does one get out of a dead end, and what does that mean with a clock? Interim: "back" undoes
+  the last change of the room, as often as wanted, and "restart" puts the room back as it was; both always
+  work, in the room and in the wall. A moving light is part of the room: taking back puts it where it was at
+  that moment, and it goes on from there; starting over puts every clock back to its beginning. A shadow
+  that falls out of the wall is put back where it stepped in. Recommended to keep.
 - **Q8** Setting and look? Interim: the store of a plaster workshop at night, with limewashed walls, casts,
   crates and lamps; the player is a jointed wooden lay figure with a felt hat and a scarf, and the same
   figure in black on the wall. A proposal, not the owner's choice.

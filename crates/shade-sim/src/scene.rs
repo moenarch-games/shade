@@ -23,14 +23,26 @@ impl Thing {
         self.at + turned(local, self.turn)
     }
 
-    /// Where its light burns, if it is a lamp and lit.
+    /// Its light, if it is a lamp and lit.
     #[must_use]
     pub fn light(&self) -> Option<Light> {
+        self.light_at(0.0)
+    }
+
+    /// Its light `late` ticks from now, if only what moves by itself goes on.
+    #[must_use]
+    pub fn light_at(&self, late: f64) -> Option<Light> {
         let bulb = self.prop().light?;
         let point = |at| Light {
             source: Source::Point(at),
             aperture: None,
         };
+        if let Some(motion) = &self.motion {
+            return Some(Light {
+                source: Source::Point(motion.place(late)),
+                aperture: motion.opening(late).map(Into::into),
+            });
+        }
         match &self.fitting {
             None => Some(point(self.place(bulb))),
             Some(Fitting::Rail { from, to, at, .. }) => Some(point(from.lerp(*to, *at))),
@@ -60,8 +72,21 @@ impl Thing {
 /// The lights that burn, with the things they belong to.
 #[must_use]
 pub fn lights(things: &[Thing]) -> (Vec<usize>, Vec<Light>) {
-    let lit = |(i, thing): (usize, &Thing)| Some((i, thing.light()?));
+    lights_at(things, 0.0)
+}
+
+/// The lights as they will be `late` ticks from now.
+#[must_use]
+pub fn lights_at(things: &[Thing], late: f64) -> (Vec<usize>, Vec<Light>) {
+    let lit = |(i, thing): (usize, &Thing)| Some((i, thing.light_at(late)?));
     things.iter().enumerate().filter_map(lit).unzip()
+}
+
+/// Lets everything that moves by itself go on for so many ticks.
+pub fn advance(things: &mut [Thing], ticks: u32) {
+    for motion in things.iter_mut().filter_map(|thing| thing.motion.as_mut()) {
+        motion.advance(ticks);
+    }
 }
 
 /// The convex pieces that cast: the solids', then the things'.

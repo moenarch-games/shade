@@ -4,6 +4,7 @@
 //! or both side walls may be plaster: only plaster takes the player in.
 
 use crate::math::{P3, p2, p3};
+use crate::motion::Motion;
 use crate::shadow::Wall;
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +64,10 @@ pub struct Thing {
     pub swivel: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fitting: Option<Fitting>,
+    /// What moves of it by itself, or once it is started: a lamp's light so far. `at` is the
+    /// clockwork's place then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<Motion>,
 }
 
 /// What a room asks the player to understand.
@@ -85,6 +90,14 @@ pub enum Idea {
     Lights,
     /// Out on a ledge on the way, and in again.
     Twice,
+    /// Carried along by a shadow that moves aside.
+    Ride,
+    /// Lifted by a shadow that grows.
+    Rise,
+    /// Shadows that come and go in a rhythm.
+    Rhythm,
+    /// A motion the player starts.
+    Start,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

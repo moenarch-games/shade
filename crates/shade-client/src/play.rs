@@ -495,7 +495,12 @@ impl Play {
                 Event::Fell => {
                     self.notice = Some(("Back to where you stood".to_owned(), NOTICE));
                 }
-                Event::LetGo(_) | Event::Shutter(_) | Event::Turned(_) => self.changes += 1,
+                Event::Squeezed => {
+                    self.notice = Some(("The shadows closed on you".to_owned(), NOTICE));
+                }
+                Event::LetGo(_) | Event::Shutter(_) | Event::Turned(_) | Event::Started(_) => {
+                    self.changes += 1;
+                }
                 Event::SteppedOut => {
                     self.lesson.get_or_insert(4.0);
                 }
@@ -565,6 +570,7 @@ impl Play {
                         Handling::Carry => "Pick up",
                         Handling::Crank => "Take the crank",
                         Handling::Shutter => "Work the shutter",
+                        Handling::Start => "Start the clockwork",
                         _ if thing.swivel => "Hold, to turn it",
                         _ => "Take hold",
                     };
@@ -721,6 +727,7 @@ fn refusal(why: Refusal) -> &'static str {
         Refusal::NoFooting => "There is nothing to stand on before the wall here",
         Refusal::NoRoom => "Something is in the way",
         Refusal::MidAir => "Stand still first",
+        Refusal::Running => "It is on its way already",
     }
 }
 

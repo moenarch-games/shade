@@ -9,7 +9,7 @@
 //! A point of the wall is **solid** where a light that would reach it is blocked, or where no light
 //! would reach it at all; it is **open** where every light that would reach it does.
 
-use crate::convex::Convex;
+use crate::convex::{Convex, share_of};
 use crate::math::{P2, P3, p2};
 
 /// What lies closer to the light's own distance than this casts nothing: its projection would run
@@ -124,6 +124,20 @@ impl Light {
         }
     }
 
+    /// Where it throws `p`, which has to lie before the wall and clearly nearer to it than the light.
+    fn thrown(&self, wall: &Wall, p: P3) -> Option<P2> {
+        let ahead = wall.foot(p).1 >= -1e-9 && self.gap(wall, p) >= AT_THE_LIGHT;
+        ahead.then(|| self.carry(wall, p)).flatten()
+    }
+
+    /// How much farther from the wall than `p` the light is; 1 for one infinitely far.
+    fn gap(&self, wall: &Wall, p: P3) -> f64 {
+        match self.source {
+            Source::Point(at) => wall.foot(at).1 - wall.foot(p).1,
+            Source::Far(_) => 1.0,
+        }
+    }
+
     /// Whether any of its light can fall on the wall.
     #[must_use]
     pub fn faces(&self, wall: &Wall) -> bool {
@@ -179,33 +193,46 @@ pub struct Shadows {
 impl Shadows {
     /// Casts `pieces` (convex, by their corners) by `lights` onto `wall`.
     #[must_use]
-    pub fn new<'a>(
+    pub fn new(wall: &Wall, lights: &[Light], pieces: &[Vec<P3>]) -> Self {
+        let mut this = Self::default();
+        this.recast(wall, lights, pieces, |_| true);
+        this
+    }
+
+    /// Casts anew what the lights that `moved` throw; the others' shadows stay as they are.
+    pub fn recast(
+        &mut self,
         wall: &Wall,
-        lights: impl IntoIterator<Item = &'a Light>,
+        lights: &[Light],
         pieces: &[Vec<P3>],
-    ) -> Self {
-        let mut casts = Vec::new();
-        let mut dark = vec![wall.whole()];
-        for (index, light) in lights.into_iter().enumerate() {
+        moved: impl Fn(usize) -> bool,
+    ) {
+        let mut before = std::mem::take(&mut self.casts).into_iter().peekable();
+        for (index, light) in lights.iter().enumerate() {
+            let cast = before.next_if(|cast| cast.light == index);
+            if !moved(index) {
+                self.casts.extend(cast);
+                continue;
+            }
             let Some(reach) = light.reach(wall) else {
                 continue;
             };
-            dark = dark
-                .iter()
-                .flat_map(|piece| piece.without(&reach))
-                .collect();
             let shadows = pieces
                 .iter()
                 .enumerate()
                 .filter_map(|(i, piece)| Some((i, light.cast(wall, piece)?.and(&reach)?)))
                 .collect();
-            casts.push(Cast {
+            self.casts.push(Cast {
                 light: index,
                 reach: Some(reach),
                 shadows,
             });
         }
-        Self { casts, dark }
+        self.dark = vec![wall.whole()];
+        for reach in self.casts.iter().filter_map(|cast| cast.reach.as_ref()) {
+            let dark = self.dark.iter();
+            self.dark = dark.flat_map(|piece| piece.without(reach)).collect();
+        }
     }
 
     /// Every solid polygon; they overlap.
@@ -217,5 +244,68 @@ impl Shadows {
     #[must_use]
     pub fn is_solid(&self, at: P2) -> bool {
         self.solids().any(|solid| solid.contains(at))
+    }
+}
+
+/// A spot on the edge of a shadow, by what throws it: a point on an edge of a piece of a thing.
+/// Whoever stands there goes where that point's shadow goes, however light and thing move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot {
+    pub light: usize,
+    pub piece: usize,
+    /// The edge's two corners, and how far from the one to the other the point is.
+    edge: (usize, usize),
+    share: f64,
+}
+
+impl Spot {
+    /// The spot at `at`, on the outline of the shadow `light` (the `index`th) throws of `piece`
+    /// (the `number`th). None where the outline is no edge of the thing: where the wall, a
+    /// window or the light's own distance cuts it.
+    #[must_use]
+    pub fn on(
+        wall: &Wall,
+        (index, light): (usize, &Light),
+        (number, piece): (usize, &[P3]),
+        at: P2,
+    ) -> Option<Self> {
+        let thrown: Vec<(P2, usize)> = piece
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &p)| Some((light.thrown(wall, p)?, i)))
+            .collect();
+        let hull = Convex::hull(thrown.iter().map(|&(p, _)| p).collect())?;
+        let far = |(a, b): (P2, P2)| {
+            let t = share_of(at, a, b);
+            let off = at - p2(a.u + (b.u - a.u) * t, a.v + (b.v - a.v) * t);
+            (off.u * off.u + off.v * off.v, t, a, b)
+        };
+        let edges = hull.edges().map(far);
+        let (off, t, a, b) = edges.min_by(|x, y| x.0.total_cmp(&y.0))?;
+        if off > 0.01 * 0.01 {
+            return None;
+        }
+        let corner = |p: P2| {
+            let same = |q: P2| (q.u - p.u).abs() < 1e-6 && (q.v - p.v).abs() < 1e-6;
+            thrown.iter().find(|(q, _)| same(*q)).map(|&(_, i)| i)
+        };
+        let (a, b) = (corner(a)?, corner(b)?);
+        // Even steps along the shadow are uneven ones along the edge: its far end is spread more.
+        let (near, far) = (light.gap(wall, piece[a]), light.gap(wall, piece[b]));
+        let share = t * near / (t * near + (1.0 - t) * far);
+        Some(Self {
+            light: index,
+            piece: number,
+            edge: (a, b),
+            share,
+        })
+    }
+
+    /// Where on the wall it is with the lights and pieces as they are given.
+    #[must_use]
+    pub fn at(&self, wall: &Wall, lights: &[Light], pieces: &[Vec<P3>]) -> Option<P2> {
+        let piece = pieces.get(self.piece)?;
+        let (a, b) = (*piece.get(self.edge.0)?, *piece.get(self.edge.1)?);
+        lights.get(self.light)?.thrown(wall, a.lerp(b, self.share))
     }
 }

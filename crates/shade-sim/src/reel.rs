@@ -619,6 +619,8 @@ struct Wallwork {
     first: usize,
     last: usize,
     look: usize,
+    /// How many of the look's nodes were gone on from.
+    followed: usize,
 }
 
 /// Looks between two chances to step in.
@@ -711,6 +713,7 @@ impl Hunt {
             // Whoever waits before the wall for one round has seen everything.
             last: first + (reel.length + CHANCE).min(PATIENCE),
             look: first,
+            followed: 0,
             reel,
         })
     }
@@ -786,16 +789,24 @@ impl Wallwork {
     ) -> Result<bool, Box<Passage>> {
         /// Looks ahead a leap may need.
         const AHEAD: usize = 28;
+        /// Figures followed at a time: whoever plays meanwhile must not feel it.
+        const BITE: usize = 24;
         if self.reel.looks.len() < self.reel.length.min(self.look + AHEAD) {
             self.reel.develop(self.reel.looks.len() + 1);
             return Ok(false);
         }
         let look = self.look;
-        if look <= self.last && (look - self.first).is_multiple_of(CHANCE) {
+        if self.followed == 0 && look <= self.last && (look - self.first).is_multiple_of(CHANCE) {
             self.step_in();
         }
-        let due = self.due.get_mut(look).map(std::mem::take);
-        for node in due.unwrap_or_default() {
+        let due = self
+            .due
+            .get(look)
+            .map_or(&[][..], |due| &due[self.followed..]);
+        let more = due.len() > BITE;
+        let bite = due[..due.len().min(BITE)].to_vec();
+        self.followed += bite.len();
+        for node in bite {
             let stance = self.search.nodes[node].stance;
             let Some(shown) = self.reel.look(look) else {
                 continue;
@@ -822,6 +833,13 @@ impl Wallwork {
                 }
                 self.put(next, node, how);
             }
+        }
+        if more {
+            return Ok(false);
+        }
+        self.followed = 0;
+        if let Some(due) = self.due.get_mut(look) {
+            *due = Vec::new();
         }
         self.look += 1;
         let nothing = self.due.iter().skip(self.look).all(Vec::is_empty);

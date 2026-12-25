@@ -14,6 +14,7 @@ pub mod math;
 pub mod motion;
 pub mod plan;
 pub mod props;
+pub mod reel;
 pub mod room;
 pub mod scene;
 pub mod shadow;

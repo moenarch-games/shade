@@ -15,18 +15,18 @@ use crate::shadow::{Shadows, Wall};
 use crate::{TICK, scene};
 
 /// A column's width (metres).
-const COLUMN: f64 = 0.1;
+pub(crate) const COLUMN: f64 = 0.1;
 
 /// How the planned figure differs from the real one.
 #[derive(Clone, Copy, Debug)]
 pub struct Skill {
-    leap: f64,
+    pub(crate) leap: f64,
     /// Added to its outline.
-    girth: f64,
+    pub(crate) girth: f64,
     /// How high it steps, also from the air.
-    step: f64,
+    pub(crate) step: f64,
     /// How much closer than the game asks it keeps when crossing.
-    care: f64,
+    pub(crate) care: f64,
 }
 
 /// A way this figure finds, the player has.
@@ -88,7 +88,7 @@ impl Surface {
     }
 
     /// Whether one gets from here to `other` without the wall: a hop up, or down however far.
-    fn leads_to(&self, other: &Self) -> bool {
+    pub(crate) fn leads_to(&self, other: &Self) -> bool {
         let gap = |a: (f64, f64), b: (f64, f64)| (b.0 - a.1).max(a.0 - b.1).max(0.0);
         let x = gap((self.from.x, self.to.x), (other.from.x, other.to.x));
         let z = gap((self.from.z, self.to.z), (other.from.z, other.to.z));
@@ -97,7 +97,7 @@ impl Surface {
     }
 
     /// Its stretch along the wall, if one can stand on it within reach of the wall.
-    fn along(&self, wall: &Wall, reach: f64) -> Option<(f64, f64)> {
+    pub(crate) fn along(&self, wall: &Wall, reach: f64) -> Option<(f64, f64)> {
         let (a, da) = wall.foot(self.from);
         let (b, db) = wall.foot(self.to);
         (da.min(db) < reach && da.max(db) > 0.3).then_some((a.u.min(b.u), a.u.max(b.u)))
@@ -114,17 +114,17 @@ pub struct Hop {
 }
 
 /// A place in the columns: the column and the gap in it.
-type Place = (usize, usize);
+pub(crate) type Place = (usize, usize);
 
 /// The columns of a wall with its shadows.
 pub struct Columns {
     skill: Skill,
     wall: Wall,
     /// Where feet can be, in each column, from below.
-    gaps: Vec<Vec<(f64, f64)>>,
+    pub(crate) gaps: Vec<Vec<(f64, f64)>>,
     /// The number of each column's first gap.
     first: Vec<usize>,
-    count: usize,
+    pub(crate) count: usize,
 }
 
 /// The figure's outline about its feet.
@@ -231,39 +231,39 @@ impl Columns {
     }
 
     #[allow(clippy::cast_precision_loss)]
-    fn u(&self, column: usize) -> f64 {
+    pub(crate) fn u(&self, column: usize) -> f64 {
         self.wall.from.u + (column as f64 + 0.5) * COLUMN
     }
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    fn column(&self, u: f64) -> Option<usize> {
+    pub(crate) fn column(&self, u: f64) -> Option<usize> {
         let i = ((u - self.wall.from.u) / COLUMN).floor();
         (i >= 0.0 && (i as usize) < self.gaps.len()).then_some(i as usize)
     }
 
-    fn at(&self, (column, gap): Place) -> P2 {
+    pub(crate) fn at(&self, (column, gap): Place) -> P2 {
         p2(self.u(column), self.gaps[column][gap].0)
     }
 
-    fn number(&self, (column, gap): Place) -> usize {
+    pub(crate) fn number(&self, (column, gap): Place) -> usize {
         self.first[column] + gap
     }
 
     /// The gap of `column` that holds `v`, or whose foot a figure at `v` steps up to.
-    fn gap_at(&self, column: usize, v: f64, step: f64) -> Option<usize> {
+    pub(crate) fn gap_at(&self, column: usize, v: f64, step: f64) -> Option<usize> {
         let gaps = self.gaps.get(column)?;
         gaps.iter()
             .position(|&(foot, top)| v >= foot - step && v <= top.max(foot + 0.02))
     }
 
     /// Whether a figure standing at `place` can be there: below is ground, not the gap's bottom.
-    fn is_lost(&self, place: Place) -> bool {
+    pub(crate) fn is_lost(&self, place: Place) -> bool {
         self.at(place).v < -0.9
     }
 
     /// Where it comes in from feet at `foot` on the wall.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    fn entry(&self, foot: P2) -> Option<Place> {
+    pub(crate) fn entry(&self, foot: P2) -> Option<Place> {
         let (lift, aside) = (LIFT - self.skill.care, ASIDE - self.skill.care);
         // The game looks ever higher, and at each height ever farther aside.
         let mut best: Option<(f64, f64, Place)> = None;
@@ -403,7 +403,7 @@ impl Columns {
     }
 
     /// The surface one comes out on from `place`, if any.
-    fn exit(&self, place: Place, surfaces: &[Surface]) -> Option<usize> {
+    pub(crate) fn exit(&self, place: Place, surfaces: &[Surface]) -> Option<usize> {
         let feet = self.at(place);
         let care = self.skill.care;
         let under = |(i, s): (usize, &Surface)| {

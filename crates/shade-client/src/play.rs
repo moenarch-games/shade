@@ -17,8 +17,9 @@ use render_engine::scene::{
     Ambient, Camera as Lens, Scene, ShadowFilter, ShadowMapSizes, Tonemapping,
 };
 use shade_sim::game::CROSSING;
+use shade_sim::motion::{Gait, Path};
 use shade_sim::props::Handling;
-use shade_sim::{Event, Game, Input, Mode, Refusal, TICK};
+use shade_sim::{Event, Game, Input, Level, Mode, Refusal, TICK};
 use web_time::Duration;
 use winit::keyboard::KeyCode;
 
@@ -257,6 +258,10 @@ impl Play {
                 number: 0,
                 ..self.session.place
             }),
+            Button::Moving => self.go(Place {
+                number: Level::first_moving(),
+                ..self.session.place
+            }),
             Button::Option(setting, steps) => self.settings.step(setting, steps),
             Button::Bind(action) => self.binding = Some(action),
             Button::DefaultKeys => {
@@ -474,9 +479,13 @@ impl Play {
             self.figure.land();
         }
         let in_wall = matches!(game.mode(), Mode::Wall(_));
+        let going = rhythm(game);
         let (steps, now_ms) = (self.figure.take_steps(), f64::from(self.seconds) * 1e3);
         if let Some(sounds) = &mut self.sounds {
             sounds.tick(&events, now_ms);
+            for (kind, at) in going {
+                sounds.cue(kind, Some(at), now_ms);
+            }
             if steps > 0 {
                 let kind = if in_wall { "step.wall" } else { "step.room" };
                 sounds.cue(kind, Some(self.now.at), now_ms);
@@ -598,7 +607,11 @@ impl Play {
         let game = &self.session.game;
         let view = self.camera.view(game.room(), game.walls(), size.x / size.y);
         let world = &mut gpu.world;
-        self.stage.show(world, game, self.camera.share, view.eye);
+        // The picture lies between the last two ticks: the lamps, their shadows and the figure on them
+        // are all shown as they were at the same moment.
+        let early = f64::from(1.0 - share);
+        self.stage
+            .show(world, game, early, (self.camera.share, view.eye));
         let into = snap
             .inside
             .map(|(wall, share)| (&game.walls()[wall], snap.foot, share));
@@ -643,7 +656,7 @@ impl Play {
             let forward = view.target - view.eye;
             sounds.pump(view.eye, forward.cross(Vec3::Y).normalize_or(Vec3::X));
         }
-        let (point_lights, spot_lights) = lamps(game.things());
+        let (point_lights, spot_lights) = lamps(game.things(), -early);
         let mut scene = Scene {
             camera: Lens {
                 eye: view.eye,
@@ -711,6 +724,33 @@ impl Play {
     }
 }
 
+/// What the lamps that move by themselves sound like in this tick, and where: the clockwork ticks
+/// twice a second as long as it runs, a trolley rolls, a pendulum passes its lowest point.
+fn rhythm(game: &Game) -> Vec<(&'static str, Vec3)> {
+    let mut all = Vec::new();
+    for thing in game.things() {
+        let Some(motion) = thing.motion.filter(|motion| motion.running) else {
+            continue;
+        };
+        if motion.clock.is_multiple_of(30) {
+            all.push(("clock.tick", vec3(thing.at)));
+        }
+        let at = vec3(motion.place(0.0));
+        match motion.gait {
+            Gait::Round { period } => {
+                let lowest = matches!(motion.path, Path::Swing { .. })
+                    && (motion.clock + period / 4).is_multiple_of((period / 2).max(1));
+                if lowest {
+                    all.push(("swing", at));
+                }
+            }
+            _ if motion.goes() && motion.clock.is_multiple_of(9) => all.push(("roll", at)),
+            _ => {}
+        }
+    }
+    all
+}
+
 /// Turns towards a facing the shorter way about, not at once.
 fn turn(from: Vec3, to: Vec3, seconds: f32) -> Vec3 {
     let (a, b) = (from.x.atan2(from.z), to.x.atan2(to.z));
@@ -742,6 +782,11 @@ fn lesson(level: u8) -> &'static str {
         6 => "Two shadows, one path.",
         7 => "Moonlight wipes out no lamp's shadow, but it casts its own.",
         8 => "The way may lead out of the wall, and in again.",
+        10 => "The lamp goes, and its shadows go the other way. Let one carry you.",
+        11 => "As the lamp sinks, the shadow rises, and you with it.",
+        12 => "Wind the clockwork, then be in the wall before the lamp sets off.",
+        13 => "It comes round again. Wait for the moment.",
+        14 => "Choose what stands in the light before you set it going.",
         _ => "",
     }
 }

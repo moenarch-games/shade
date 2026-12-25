@@ -11,6 +11,7 @@ HANDLING = {
 # The crank that moves a lamp stands for the lamp; the window's lever stands in nobody's way.
 FITTINGS = {"lamp.mast": "crank", "lamp.rail": "crank"}
 # What moves by itself has its clockwork standing in the room; where its lamp goes is the room's.
+# A kit older than the clockwork stands in with the size it has there.
 MOTIONS = ["lamp.trolley", "lamp.hoist", "lamp.pendulum", "lamp.turning"]
 TURNS = {"steps", "hand", "arch"}
 
@@ -25,6 +26,7 @@ def tidy(value):
 def blocks(role):
     return [{"at": [tidy(v) for v in box["center"]], "half": [tidy(v / 2) for v in box["size"]]} for box in assets[role]["collisionProxies"]]
 
+CLOCKWORK = blocks("clockwork") if "clockwork" in assets else [{"at": [0.0, 0.5, 0.0], "half": [0.18, 0.5, 0.16]}]
 props = {}
 for name, handling in HANDLING.items():
     asset = assets[name]
@@ -35,7 +37,7 @@ for name, handling in HANDLING.items():
 for name, handling in FITTINGS.items():
     props[name] = {"handling": handling, "boxes": blocks("crank"), "casts": [], "turns": False, "light": [0, 0, 0]}
 for name in MOTIONS:
-    props[name] = {"handling": "start", "boxes": blocks("clockwork" if "clockwork" in assets else "crank"), "casts": [], "turns": False, "light": [0, 0, 0]}
+    props[name] = {"handling": "start", "boxes": CLOCKWORK, "casts": [], "turns": False, "light": [0, 0, 0]}
 props["lamp.window"] = {"handling": "shutter", "boxes": [], "casts": [], "turns": False, "light": [0, 0, 0]}
 out = root / "crates/shade-sim/src/props.json"
 text = "{\n" + ",\n".join(f"{json.dumps(k)}: {json.dumps(v)}" for k, v in sorted(props.items())) + "\n}\n"

@@ -17,6 +17,8 @@ pub enum Button {
     Seed,
     /// The first room again.
     First,
+    /// The first room whose lights move.
+    Moving,
     /// Walk a setting down or up.
     Option(Setting, i64),
     /// Press a key for the action of this number.
@@ -342,6 +344,15 @@ impl Hud {
         );
         let first = Vec2::new(right - 2.0 * button.x - 10.0 * s, at.y + 18.0 * s);
         self.push("First room", first, button, false, pointer, Button::First);
+        let moving = first - Vec2::X * (button.x + 10.0 * s);
+        self.push(
+            "Moving lamps",
+            moving,
+            button,
+            false,
+            pointer,
+            Button::Moving,
+        );
         let mut y = at.y + 84.0 * s;
         for setting in Setting::ALL {
             self.text(setting.title(), Vec2::new(left, y), 16.0, INK, Side::Left);

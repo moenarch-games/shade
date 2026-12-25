@@ -146,6 +146,7 @@ fn whoever_jumps_from_moving_ground_keeps_its_speed_and_lands_where_they_stood()
             game.lights(),
             game.pieces(),
             game.on_wall(),
+            ground::SOLE,
         )
     };
     let before = spot(&game).unwrap();

@@ -25,6 +25,7 @@ mod texture;
 mod ui;
 #[cfg(target_arch = "wasm32")]
 mod web;
+mod works;
 
 use session::{FIRST_SEED, Place};
 use winit::event_loop::EventLoop;

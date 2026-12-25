@@ -1,8 +1,9 @@
 // Opens the built page (or --url) in headless Chromium at the first room of --seed, steps into the
 // wall and out of it with the keyboard, has the room solved, goes on to the next one and to another
-// seed's, and saves pictures.
+// seed's, and saves pictures. With --room it only has that room solved, by "Show me the way", and goes on
+// to the next: for the rooms whose lamps move.
 //
-//   scripts/build-web.sh && node scripts/check-web.mjs OUT [--url URL] [--renderer webgl2] [--seed 1]
+//   scripts/build-web.sh && node scripts/check-web.mjs OUT [--url URL] [--renderer webgl2] [--seed 1] [--room 1]
 //
 // Needs Playwright: `npm install --no-save playwright`, or its path in PLAYWRIGHT. Chromium draws
 // with its software renderer, a second or more a frame: this takes some minutes and shows that the
@@ -15,7 +16,7 @@ const { chromium } = await import(process.env.PLAYWRIGHT ?? "playwright");
 const [out, ...rest] = process.argv.slice(2);
 const option = (name) => (rest.includes(name) ? rest[rest.indexOf(name) + 1] : undefined);
 if (!out) {
-  console.error("usage: node scripts/check-web.mjs OUT [--url URL] [--renderer webgl2] [--seed 1]");
+  console.error("usage: node scripts/check-web.mjs OUT [--url URL] [--renderer webgl2] [--seed 1] [--room 1]");
   process.exit(2);
 }
 await mkdir(out, { recursive: true });
@@ -36,7 +37,8 @@ if (!url) {
   url = `http://127.0.0.1:${server.address().port}/`;
 }
 const seed = Number(option("--seed") ?? 1);
-url += `?renderer=${option("--renderer") ?? "webgl2"}&seed=${seed}`;
+const room = Number(option("--room") ?? 1);
+url += `?renderer=${option("--renderer") ?? "webgl2"}&seed=${seed}&room=${room}`;
 
 const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
 const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
@@ -87,34 +89,60 @@ try {
   const loaded = await until("the first frames", (s) => s.ticks > 5);
   console.log(`loaded in ${Date.now() - start} ms:`, brief(loaded));
   await picture("loaded");
-  if (loaded.seed !== seed || loaded.room !== 1) throw new Error(`asked for seed ${seed}, room 1`);
+  if (loaded.seed !== seed || loaded.room !== room) throw new Error(`asked for seed ${seed}, room ${room}`);
 
-  // By hand: to the back wall, into it, along it, and out again somewhere else.
-  await hold(["KeyW"], "the wall", (s) => s.can_cross);
-  await page.keyboard.press("KeyF", { delay: 30 });
-  const inside = await until("stepping in", (s) => s.mode === "wall" && s.grounded);
-  await picture("in-the-wall");
-  const way = inside.on_wall[0] > 3 ? ["KeyA", -1] : ["KeyD", 1];
-  await hold([way[0]], "running", (s) => (s.on_wall[0] - inside.on_wall[0]) * way[1] > 0.4 && s.can_cross);
-  await page.keyboard.press("KeyF", { delay: 30 });
-  const out_again = await until("stepping out", (s) => s.mode === "room");
-  console.log("stepped in and out by hand:", brief(out_again));
+  if (room === 1) {
+    // By hand: to the back wall, into it, along it, and out again somewhere else.
+    // Something may stand before it: then past that, sideways.
+    const stuck = (from, where) => {
+      let last = from;
+      return (s) => {
+        if (s.ticks < last.ticks + 20) return false;
+        const still = where(s).every((x, i) => Math.abs(x - where(last)[i]) < 0.05);
+        last = s;
+        return still;
+      };
+    };
+    const stands = stuck(loaded, (s) => s.at);
+    const before = await hold(["KeyW"], "the wall or a thing before it", (s) => s.can_cross || stands(s));
+    if (!before.can_cross) await hold(["KeyW", "KeyD"], "the wall past the thing", (s) => s.can_cross);
+    await page.keyboard.press("KeyF", { delay: 30 });
+    const inside = await until("stepping in", (s) => s.mode === "wall" && s.grounded);
+    await picture("in-the-wall");
+    const ran = (s) => Math.abs(s.on_wall[0] - inside.on_wall[0]) > 0.4 && s.can_cross;
+    const ways = inside.on_wall[0] > 3 ? ["KeyA", "KeyD"] : ["KeyD", "KeyA"];
+    const blocked = stuck(inside, (s) => s.on_wall);
+    const run = await hold([ways[0]], "running", (s) => ran(s) || blocked(s));
+    if (!ran(run)) await hold([ways[1]], "running the other way", ran);
+    await page.keyboard.press("KeyF", { delay: 30 });
+    const out_again = await until("stepping out", (s) => s.mode === "room");
+    console.log("stepped in and out by hand:", brief(out_again));
+  }
 
   // The room's own solution, played through the same input as a player's.
   const clock = Date.now();
   await press('Action("room.show")');
   const shown = await until("the solution", (s) => s.shown && s.ticks > 5);
-  const solved = await until("getting out", (s) => s.solved, 300);
+  if (room !== 1) {
+    await until("the wall", (s) => s.mode === "wall", 300);
+    await picture("way-1");
+    await until("being on the way", (s) => s.ticks > shown.ticks && s.mode === "wall" && s.grounded, 60);
+    await page.waitForTimeout(4000);
+    await picture("way-2");
+  }
+  const solved = await until("getting out", (s) => s.solved, 600);
   const speed = (solved.ticks - shown.ticks) / 60 / ((Date.now() - clock) / 1000);
   console.log(`solved, at ${speed.toFixed(2)} of real time:`, brief(solved));
   await picture("solved");
-  const next = await until("the next room", (s) => s.room === 2 && s.ticks > 5);
+  const next = await until("the next room", (s) => s.room === room + 1 && s.ticks > 5);
   console.log("the next room:", brief(next));
   await picture("next");
-  await press('Action("room.new")');
-  const another = await until("another seed's room", (s) => s.seed !== seed && s.ticks > 5);
-  console.log("another seed:", brief(another));
-  await picture("another");
+  if (room === 1) {
+    await press('Action("room.new")');
+    const another = await until("another seed's room", (s) => s.seed !== seed && s.ticks > 5);
+    console.log("another seed:", brief(another));
+    await picture("another");
+  }
 } catch (error) {
   problems.push(String(error));
   await picture("failed").catch(() => {});

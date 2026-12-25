@@ -66,13 +66,13 @@ jobs:
       cache_cargo: false
       concurrency_group: ${{ github.workflow }}-${{ github.ref }}-rooms
       cancel_in_progress: ${{ github.event_name == 'pull_request' }}
-      # Forges thirty rooms of every level, replays their solutions and tries the untouched rooms: ten
-      # seeds at a time, one process a core, the levels that take longest first. What a process says
-      # is printed at once, so that the lines of two do not mix.
+      # Makes rooms of every level again from the store, replays their solutions and tries the untouched
+      # rooms: twenty at a time, one process a core. What a process says is printed at once, so that
+      # the lines of two do not mix. Survey does it for all of them.
       build_command: >-
         cargo build --release -p shade-sim --example forge --locked &&
-        for level in 8 7 6 9 5 4 3 2 1; do for tens in 100 101 102; do echo "$level ${tens}1 $((tens + 1))0"; done; done |
-        xargs -P "$(nproc)" -L 1 sh -c 'said="$(target/release/examples/forge rooms "$@")"; code=$?; echo "$said"; exit "$code"' forge
+        for level in 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1; do for from in 0 20 40; do echo "$level $from $((from + 20))"; done; done |
+        xargs -P "$(nproc)" -L 1 sh -c 'said="$(target/release/examples/forge known "$@")"; code=$?; echo "$said"; exit "$code"' forge
       artifact_paths: ""
 
   # The page, built and played in headless Chromium. The runner has no GPU either: the
@@ -110,6 +110,8 @@ jobs:
         run: scripts/build-web.sh
       - name: Play it in Chromium
         run: node scripts/check-web.mjs target/web-check
+      - name: Play a room whose lamp moves
+        run: node scripts/check-web.mjs target/web-check/moving --room 17
       - name: Upload the pictures
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

@@ -3,7 +3,7 @@
 # `forge hashes` natively and as wasm32-wasip1 under Node's WASI (scripts/wasi-run.mjs) and fails at
 # the first room or state that differs.
 #
-#   scripts/cross-build-hashes.sh [FROM TO]    seeds, at every level
+#   scripts/cross-build-hashes.sh [FROM TO]    rooms of the store, at every level
 #
 # Needs Node 20+ and the wasm32-wasip1 target (added here when rustup is there).
 set -euo pipefail

@@ -66,10 +66,13 @@ jobs:
       cache_cargo: false
       concurrency_group: ${{ github.workflow }}-${{ github.ref }}-rooms
       cancel_in_progress: ${{ github.event_name == 'pull_request' }}
-      # Forges rooms of every level, replays their solutions and tries the untouched rooms.
+      # Forges thirty rooms of every level, replays their solutions and tries the untouched rooms: ten
+      # seeds at a time, one process a core, the levels that take longest first. What a process says
+      # is printed at once, so that the lines of two do not mix.
       build_command: >-
         cargo build --release -p shade-sim --example forge --locked &&
-        for level in 1 2 3 4 5 6 7 8 9; do target/release/examples/forge rooms "$level" 1001 1030 || exit 1; done
+        for level in 8 7 6 9 5 4 3 2 1; do for tens in 100 101 102; do echo "$level ${tens}1 $((tens + 1))0"; done; done |
+        xargs -P "$(nproc)" -L 1 sh -c 'said="$(target/release/examples/forge rooms "$@")"; code=$?; echo "$said"; exit "$code"' forge
       artifact_paths: ""
 
   # The page, built and played in headless Chromium. The runner has no GPU either: the

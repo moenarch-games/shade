@@ -171,9 +171,13 @@ fn known(level: u8, from: usize, to: usize) {
             println!("level {level}, room {which}: not what the store says");
         }
         if level > 1 {
-            escaped += (0..4)
-                .filter(|&i| wanders_out(&forged.room, i, 1200))
-                .count();
+            // Where the lamps go by themselves one can get out without touching anything, but not blindly.
+            let runs = (0..4).filter(|&i| wanders_out(&forged.room, i, 1200));
+            if runs.count() > 0 {
+                escaped += 1;
+                let (attempt, draw) = (forged.attempt, forged.draw);
+                println!("level {level}, room {which}: somebody strays out of {attempt}/{draw}");
+            }
         }
     }
     println!(

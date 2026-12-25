@@ -351,6 +351,11 @@ impl Game {
     }
 
     #[must_use]
+    pub fn shared_room(&self) -> &Arc<Room> {
+        &self.room
+    }
+
+    #[must_use]
     pub fn walls(&self) -> &[Wall] {
         &self.walls
     }
@@ -519,7 +524,14 @@ impl Game {
         };
         let bearing = inside.filter(|_| self.figure.grounded).and_then(|wall| {
             let (plane, shadows) = (&self.walls[wall], &self.shadows[wall]);
-            let spot = ground::under(plane, shadows, &self.lights, &self.pieces, self.at)?;
+            let spot = ground::under(
+                plane,
+                shadows,
+                &self.lights,
+                &self.pieces,
+                self.at,
+                ground::SOLE,
+            )?;
             let was = spot.at(plane, &self.lights, &self.pieces)?;
             Some(spot.at(plane, &lights, &self.pieces)? - was)
         });

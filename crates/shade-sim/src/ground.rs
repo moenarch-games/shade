@@ -6,6 +6,8 @@ use crate::game::{SHADOW, fits};
 use crate::math::{P2, P3, p2};
 use crate::shadow::{Light, Shadows, Spot, Wall};
 
+/// How far below the figure's sole the ground is at most, when it stands.
+pub const SOLE: f64 = 0.06;
 /// The farthest a shadow may shove the figure in a tick beyond what it stands on carries it; what
 /// would have to go farther is squeezed.
 const SHOVE: f64 = 0.35;
@@ -22,7 +24,8 @@ fn spine(feet: P2) -> (P2, P2) {
 }
 
 /// The spot that bears a figure with its feet at `feet`; none where it stands on the wall's own
-/// edge or on what no light reaches, neither of which goes anywhere.
+/// edge or on what no light reaches, neither of which goes anywhere. The ground may be `sink` below
+/// its sole.
 #[must_use]
 pub fn under(
     wall: &Wall,
@@ -30,12 +33,11 @@ pub fn under(
     lights: &[Light],
     pieces: &[Vec<P3>],
     feet: P2,
+    sink: f64,
 ) -> Option<Spot> {
-    /// How far below its sole the ground may be.
-    const REACH: f64 = 0.06;
     let (low, _) = spine(feet);
-    let mut best = (SHADOW.0 + REACH, None);
-    if low.v - wall.from.v <= SHADOW.0 + 0.012 {
+    let mut best = (SHADOW.0 + sink, None);
+    if low.v - wall.from.v <= SHADOW.0 + 0.2 * sink {
         return None;
     }
     for cast in &shadows.casts {

@@ -7,7 +7,10 @@
 //! The work is cut into small [`Forge::work`] portions, so a client can forge the next room while
 //! the player is in this one. A seed and a level fix the room on every platform.
 
-use crate::bot::{Act, Bot};
+mod moving;
+mod store;
+
+use crate::bot::{Act, Bot, Turn};
 use crate::game::{Game, Input};
 use crate::hash::mix;
 use crate::math::{P3, p2, p3};
@@ -20,15 +23,29 @@ use crate::shadow::Wall;
 pub struct Level(pub u8);
 
 impl Level {
-    pub const LAST: Self = Self(9);
+    pub const LAST: Self = Self(15);
+    /// The first one with lights that move.
+    pub const MOVING: Self = Self(10);
 
     /// The level of room `number` (from 0) of the sequence that teaches the game.
     #[must_use]
     pub fn of_room(number: u32) -> Self {
-        const LESSONS: [u8; 16] = [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 6, 8, 7, 8];
+        const LESSONS: [u8; 28] = [
+            1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 6, 8, 7, 8, 10, 10, 11, 11, 12, 12, 13, 13, 14, 15,
+            14, 15,
+        ];
+        /// After the lessons everything mixes, the hard ones more often.
+        const MIXED: [u8; 8] = [15, 9, 13, 14, 8, 15, 11, 9];
         let level = LESSONS.get(number as usize).copied();
-        // After the lessons everything mixes, the hard ones more often.
-        Self(level.unwrap_or([9, 6, 9, 7, 9, 8][number as usize % 6]))
+        Self(level.unwrap_or(MIXED[number as usize % MIXED.len()]))
+    }
+
+    /// The first room of a sequence whose lights move.
+    #[must_use]
+    pub fn first_moving() -> u32 {
+        (0..)
+            .find(|&i| Self::of_room(i) >= Self::MOVING)
+            .unwrap_or(0)
     }
 
     /// The ideas a room of this level cannot do without.
@@ -43,6 +60,11 @@ impl Level {
             6 => &[Idea::Two],
             7 => &[Idea::Lights],
             8 => &[Idea::Twice],
+            10 => &[Idea::Ride],
+            11 => &[Idea::Rise],
+            12 => &[Idea::Start],
+            13 => &[Idea::Rhythm],
+            14 => &[Idea::Start, Idea::Thing],
             _ => &[],
         }
     }
@@ -97,16 +119,22 @@ pub enum Reject {
     Shortcut,
     /// The bot could not carry the solution out.
     Clumsy,
+    /// Passable with the light that moves held still somewhere.
+    Still,
+    /// Only with better timing than a player should need.
+    Tight,
 }
 
 impl Reject {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Crowded,
         Self::Untouched,
         Self::Unsolved,
         Self::Easy,
         Self::Shortcut,
         Self::Clumsy,
+        Self::Still,
+        Self::Tight,
     ];
 }
 
@@ -114,8 +142,9 @@ impl Reject {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Forged {
     pub room: Room,
-    /// Which candidate it was.
+    /// Which candidate it was, and which of its drawn arrangements solves it.
     pub attempt: u32,
+    pub draw: u32,
     pub acts: Vec<Act>,
     /// What the bot did, tick by tick: a solution.
     pub tape: Vec<Input>,
@@ -176,16 +205,16 @@ struct Found {
     then: Vec<usize>,
 }
 
-#[derive(Clone, Debug)]
 enum Stage {
     Draw,
-    /// Drawing arrangements: how many, how many worked, the best.
-    Search(Box<Draft>, u32, u32, Option<Found>),
+    /// Drawing arrangements: how many, how many worked, the best and which that was.
+    Search(Box<Draft>, u32, u32, Option<(Found, u32)>),
     /// The bot plays: draft, acts, bot, game, tape, share, changes.
     Play(Box<Playing>),
+    /// A candidate whose light moves.
+    Watch(Box<moving::Watch>),
 }
 
-#[derive(Clone, Debug)]
 struct Playing {
     room: Room,
     acts: Vec<Act>,
@@ -194,17 +223,19 @@ struct Playing {
     tape: Vec<Input>,
     share: f64,
     changes: usize,
+    draw: u32,
 }
 
 /// See the module.
-#[derive(Clone, Debug)]
 pub struct Forge {
     seed: u64,
     level: Level,
     attempt: u32,
     dice: Dice,
     stage: Stage,
-    rejected: [u32; 6],
+    rejected: [u32; 8],
+    /// The draw that is known to solve the candidate to begin with.
+    trusted: Option<u32>,
 }
 
 impl Forge {
@@ -222,14 +253,35 @@ impl Forge {
             attempt,
             dice: Dice(0),
             stage: Stage::Draw,
-            rejected: [0; 6],
+            rejected: [0; 8],
+            trusted: None,
         }
+    }
+
+    /// The room at a place of a sequence: one of those the store knows to be good for its level, tested
+    /// once more by the bot. It takes a moment instead of a search.
+    #[must_use]
+    pub fn of_place(seed: u64, number: u32) -> Self {
+        let level = Level::of_room(number);
+        let before = (0..number).filter(|&i| Level::of_room(i) == level).count();
+        store::known(level, seed, before).unwrap_or_else(|| Self::new(seed_of(seed, number), level))
+    }
+
+    /// The `which`th room the store knows of a level.
+    #[must_use]
+    pub fn known(level: Level, which: usize) -> Option<Self> {
+        store::room(level, which)
     }
 
     /// How many candidates were thrown away, by [`Reject::ALL`].
     #[must_use]
-    pub fn rejected(&self) -> [u32; 6] {
+    pub fn rejected(&self) -> [u32; 8] {
         self.rejected
+    }
+
+    /// Counts on from what another forge threw away.
+    pub fn count(&mut self, rejected: [u32; 8]) {
+        self.rejected = rejected;
     }
 
     /// Works until a room is finished.
@@ -245,6 +297,7 @@ impl Forge {
     fn reject(&mut self, why: Reject) {
         self.rejected[why as usize] += 1;
         self.attempt += 1;
+        self.trusted = None;
         self.stage = Stage::Draw;
     }
 
@@ -261,13 +314,41 @@ impl Forge {
             }
             Stage::Search(draft, drawn, hits, best) => self.search(draft, drawn, hits, best),
             Stage::Play(playing) => return self.play(playing),
+            Stage::Watch(watch) => return self.watch(watch),
+        }
+        None
+    }
+
+    fn watch(&mut self, mut watch: Box<moving::Watch>) -> Option<Forged> {
+        match watch.work(&mut self.dice) {
+            None => self.stage = Stage::Watch(watch),
+            Some(moving::Verdict::Rejected(why)) => self.reject(why),
+            Some(moving::Verdict::Good(good)) => {
+                return Some(Forged {
+                    room: good.room,
+                    attempt: self.attempt,
+                    draw: good.draw,
+                    acts: good.acts,
+                    tape: good.tape,
+                    changes: good.changes,
+                    share: good.share,
+                });
+            }
         }
         None
     }
 
     fn draw(&mut self) -> Result<Stage, Reject> {
+        if self.level >= Level::MOVING {
+            let draft = moving::draft(&mut self.dice, self.level).ok_or(Reject::Crowded)?;
+            let watch = moving::Watch::new(draft, self.level, self.trusted);
+            return Ok(Stage::Watch(Box::new(watch)));
+        }
         let draft = draft(&mut self.dice, self.level).ok_or(Reject::Crowded)?;
         let Draft { room, walls, .. } = &draft;
+        if self.trusted.is_some() && self.level.least() > 0 {
+            return Ok(Stage::Search(Box::new(draft), 0, 0, None));
+        }
         if self.level.least() > 0 {
             let open = reachable(room, walls, &room.things, room.start);
             // Nor is the ledge between two crossings to be had for nothing.
@@ -290,10 +371,10 @@ impl Forge {
             first: Vec::new(),
             then: Vec::new(),
         };
-        Ok(self.start_play(&draft, &found, 1.0))
+        Ok(self.start_play(&draft, &found, 1.0, 0))
     }
 
-    fn start_play(&self, draft: &Draft, found: &Found, share: f64) -> Stage {
+    fn start_play(&self, draft: &Draft, found: &Found, share: f64, draw: u32) -> Stage {
         let mut room = draft.room.clone();
         room.ideas = ideas(&room, found, self.level);
         let act = |&i: &usize| {
@@ -328,6 +409,7 @@ impl Forge {
             tape: Vec::new(),
             share,
             changes: found.first.len() + found.then.len(),
+            draw,
             room,
             acts,
         }))
@@ -338,8 +420,11 @@ impl Forge {
         draft: Box<Draft>,
         mut drawn: u32,
         mut hits: u32,
-        mut best: Option<Found>,
+        mut best: Option<(Found, u32)>,
     ) {
+        if let Some(draw) = self.trusted {
+            return self.trust(&draft, draw);
+        }
         let (draws, patience) = self.level.draws();
         for _ in 0..4 {
             drawn += 1;
@@ -360,9 +445,9 @@ impl Forge {
             }
             if best
                 .as_ref()
-                .is_none_or(|best| changes(&found) < changes(best))
+                .is_none_or(|(best, _)| changes(&found) < changes(best))
             {
-                best = Some(found);
+                best = Some((found, drawn - 1));
             }
         }
         if hits == 0 && drawn >= patience {
@@ -374,23 +459,39 @@ impl Forge {
         }
         let share = f64::from(hits) / f64::from(drawn);
         let (low, high) = self.level.band();
-        let Some(best) = best.filter(|_| share >= low) else {
+        let Some((best, draw)) = best.filter(|_| share >= low) else {
             return self.reject(Reject::Unsolved);
         };
         if share > high {
             return self.reject(Reject::Easy);
         }
-        self.stage = self.start_play(&draft, &best, share);
+        self.stage = self.start_play(&draft, &best, share, draw);
+    }
+
+    /// Takes the arrangement the store vouches for, without looking at the others.
+    fn trust(&mut self, draft: &Draft, draw: u32) {
+        let mut things = None;
+        for _ in 0..=draw.min(self.level.draws().0) {
+            things = shuffled(&mut self.dice, draft, 0.75);
+        }
+        let found = things.and_then(|things| solves(draft, &things));
+        match found {
+            Some(found) => {
+                self.stage = self.start_play(draft, &stripped(draft, found), 0.0, draw);
+            }
+            None => self.reject(Reject::Unsolved),
+        }
     }
 
     fn play(&mut self, mut playing: Box<Playing>) -> Option<Forged> {
         for _ in 0..60 {
             match playing.bot.next(&playing.game) {
-                Ok(Some(input)) => {
+                Ok(Turn::Do(input)) => {
                     playing.tape.push(input);
                     playing.game.tick(input);
                 }
-                Ok(None) => break,
+                Ok(Turn::Think) => {}
+                Ok(Turn::Done) => break,
                 Err(_) => {
                     self.reject(Reject::Clumsy);
                     return None;
@@ -404,6 +505,7 @@ impl Forge {
             return Some(Forged {
                 room: playing.room,
                 attempt: self.attempt,
+                draw: playing.draw,
                 acts: playing.acts,
                 tape: playing.tape,
                 changes: playing.changes,
@@ -536,7 +638,8 @@ fn shuffled(dice: &mut Dice, draft: &Draft, change: f64) -> Option<Vec<Thing>> {
     for i in 0..things.len() {
         // Without its window nothing leads on from the ledge between two crossings.
         let needed = draft.middle.is_some() && things[i].fitting.is_some();
-        if things[i].fixed || !(needed || dice.chance(change)) {
+        // A clockwork stays where it is.
+        if things[i].motion.is_some() || things[i].fixed || !(needed || dice.chance(change)) {
             continue;
         }
         let swivel = things[i].swivel;
@@ -646,9 +749,55 @@ fn cast_list(dice: &mut Dice, level: Level) -> (Vec<(&'static str, bool)>, bool)
     (list, window)
 }
 
-/// Draws a candidate; none if its things do not fit into it.
+/// What the empty room of a candidate is to be like.
+#[derive(Clone, Copy, Debug)]
+struct Shape {
+    /// The share of rooms with a gap in the floor instead of a ledge to get to.
+    gaps: f64,
+    /// A ledge on the way.
+    twice: bool,
+    /// How wide the gap and how high the ledge.
+    width: (f64, f64),
+    high: (f64, f64),
+    /// The length of a room whose back wall matters.
+    long: (f64, f64),
+    /// The share of rooms with a second plaster wall.
+    second: f64,
+}
+
+/// An empty room and where things may go in it.
+struct Shell {
+    draft: Draft,
+    main: Side,
+    wall: Wall,
+    /// Along the main wall and away from it.
+    length: f64,
+    depth: f64,
+    /// Whether the goal is at the main wall's far end.
+    far: bool,
+    /// How far along the start's floor goes.
+    floor_end: f64,
+}
+
+impl Shell {
+    /// A stretch of the main wall counted from the end where the player starts.
+    fn along(&self, u: (f64, f64)) -> (f64, f64) {
+        if self.far {
+            u
+        } else {
+            (self.length - u.1, self.length - u.0)
+        }
+    }
+
+    /// Somewhere on the floor, in a stretch along the main wall and one away from it.
+    fn near(&self, dice: &mut Dice, u: (f64, f64), d: (f64, f64)) -> P3 {
+        let (from, to) = boxed(&self.wall, self.along(u), (0.0, 0.0), d);
+        somewhere(dice, (from, to))
+    }
+}
+
 #[allow(clippy::too_many_lines)]
-fn draft(dice: &mut Dice, level: Level) -> Option<Draft> {
+fn shell(dice: &mut Dice, shape: Shape) -> Shell {
     // The wall that matters.
     let main = if dice.chance(0.6) {
         Side::Back
@@ -657,7 +806,11 @@ fn draft(dice: &mut Dice, level: Level) -> Option<Draft> {
     };
     let height = dice.between(4.8, 6.0);
     let size = match main {
-        Side::Back => p3(dice.between(9.5, 13.0), height, dice.between(6.4, 8.4)),
+        Side::Back => p3(
+            dice.between(shape.long.0, shape.long.1),
+            height,
+            dice.between(6.4, 8.4),
+        ),
         _ => p3(dice.between(7.4, 9.4), height, dice.between(9.0, 11.0)),
     };
     // The doorway is in the wall at the main wall's end; never on the open side.
@@ -667,8 +820,8 @@ fn draft(dice: &mut Dice, level: Level) -> Option<Draft> {
         Side::Left => (true, Side::Back),
         Side::Right => (false, Side::Back),
     };
-    let twice = level.0 == 8;
-    let gap = !twice && dice.chance(0.4);
+    let twice = shape.twice;
+    let gap = !twice && dice.chance(shape.gaps);
     let mut room = Room {
         size,
         plaster: vec![main],
@@ -705,7 +858,7 @@ fn draft(dice: &mut Dice, level: Level) -> Option<Draft> {
     let goal;
     if gap {
         let landing = dice.between(1.9, 2.8);
-        let width = dice.between(3.4, 4.8);
+        let width = dice.between(shape.width.0, shape.width.1);
         floor_end = length - landing - width;
         put(solids, "floor", (0.0, floor_end), (base, 0.0), (0.0, depth));
         goal = put(
@@ -720,11 +873,7 @@ fn draft(dice: &mut Dice, level: Level) -> Option<Draft> {
         floor_end = length;
         put(solids, "floor", (0.0, length), (base, 0.0), (0.0, depth));
         let width = dice.between(1.7, 2.8);
-        let high = if twice {
-            dice.between(2.8, 3.5)
-        } else {
-            dice.between(1.9, 3.1)
-        };
+        let high = dice.between(shape.high.0, shape.high.1);
         let out = dice.between(0.9, 1.3);
         goal = put(
             solids,
@@ -755,7 +904,7 @@ fn draft(dice: &mut Dice, level: Level) -> Option<Draft> {
         Side::Back => Some(Side::Right),
         _ => None,
     };
-    if let Some(other) = other.filter(|_| dice.chance(0.35)) {
+    if let Some(other) = other.filter(|_| dice.chance(shape.second)) {
         room.plaster.push(other);
     }
     let floor = boxed(
@@ -764,7 +913,7 @@ fn draft(dice: &mut Dice, level: Level) -> Option<Draft> {
         (0.0, 0.0),
         (0.7, depth - 0.7),
     );
-    let mut draft = Draft {
+    let draft = Draft {
         walls: room.walls(),
         room,
         floor,
@@ -772,11 +921,31 @@ fn draft(dice: &mut Dice, level: Level) -> Option<Draft> {
         middle,
         goal,
     };
-    let (list, window) = cast_list(dice, level);
-    let near = |dice: &mut Dice, u: (f64, f64), d: (f64, f64)| {
-        let (from, to) = boxed(&wall, along(u), (0.0, 0.0), d);
-        somewhere(dice, (from, to))
+    Shell {
+        draft,
+        main,
+        wall,
+        length,
+        depth,
+        far,
+        floor_end,
+    }
+}
+
+/// Draws a candidate; none if its things do not fit into it.
+fn draft(dice: &mut Dice, level: Level) -> Option<Draft> {
+    let twice = level.0 == 8;
+    let shape = Shape {
+        gaps: 0.4,
+        twice,
+        width: (3.4, 4.8),
+        high: if twice { (2.8, 3.5) } else { (1.9, 3.1) },
+        long: (9.5, 13.0),
+        second: 0.35,
     };
+    let mut shell = shell(dice, shape);
+    let (wall, length, depth, floor_end) = (shell.wall, shell.length, shell.depth, shell.floor_end);
+    let (list, window) = cast_list(dice, level);
     for (kind, loose) in list {
         let lamp = kind.starts_with("lamp");
         // Lamps stand far from the wall, things between.
@@ -787,7 +956,7 @@ fn draft(dice: &mut Dice, level: Level) -> Option<Draft> {
         };
         let mut placed = false;
         for _ in 0..12 {
-            let at = near(dice, (0.7, floor_end.min(length) - 0.7), d);
+            let at = shell.near(dice, (0.7, floor_end.min(length) - 0.7), d);
             let mut thing = Thing {
                 kind: kind.to_owned(),
                 at,
@@ -819,40 +988,41 @@ fn draft(dice: &mut Dice, level: Level) -> Option<Draft> {
             } else if thing.prop().turns {
                 thing.turn = dice.pick(&[0, 2, 4, 6]);
             }
-            draft.room.things.push(thing);
-            let last = draft.room.things.len() - 1;
-            if stands(&draft.room, &draft.room.things, last, 0.35) {
+            shell.draft.room.things.push(thing);
+            let last = shell.draft.room.things.len() - 1;
+            if stands(&shell.draft.room, &shell.draft.room.things, last, 0.35) {
                 placed = true;
                 break;
             }
-            draft.room.things.pop();
+            shell.draft.room.things.pop();
         }
         if !placed {
             return None;
         }
     }
     if window {
-        let thing = shutter(dice, &draft, main, &wall, (length, depth), far)?;
-        draft.room.things.push(thing);
+        let thing = shutter(dice, &shell)?;
+        shell.draft.room.things.push(thing);
     }
     // The player starts away from the goal and clear of everything.
     let start_at = (0..20).find_map(|_| {
-        let at = near(dice, (0.6, (floor_end * 0.6).max(1.2)), (1.2, depth - 0.8));
-        plan::is_free(&draft.room, &draft.room.things, at, 0.5, None).then_some(at)
+        let at = shell.near(dice, (0.6, (floor_end * 0.6).max(1.2)), (1.2, depth - 0.8));
+        plan::is_free(&shell.draft.room, &shell.draft.room.things, at, 0.5, None).then_some(at)
     })?;
-    draft.room.start = start_at;
-    Some(draft)
+    shell.draft.room.start = start_at;
+    Some(shell.draft)
 }
 
 /// A shuttered window, closed: high in the wall across from the main one's end or opposite it.
-fn shutter(
-    dice: &mut Dice,
-    draft: &Draft,
-    main: Side,
-    wall: &Wall,
-    (length, depth): (f64, f64),
-    far: bool,
-) -> Option<Thing> {
+fn shutter(dice: &mut Dice, shell: &Shell) -> Option<Thing> {
+    let Shell {
+        draft,
+        main,
+        wall,
+        far,
+        ..
+    } = shell;
+    let (main, far) = (*main, *far);
     let side = match main {
         Side::Back if far => Side::Left,
         Side::Back => Side::Right,
@@ -890,7 +1060,6 @@ fn shutter(
     {
         return None;
     }
-    let _ = (length, depth);
     Some(Thing {
         kind: "lamp.window".to_owned(),
         at: plane.point(p2(u, v), 0.0),

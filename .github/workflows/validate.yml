@@ -65,10 +65,11 @@ jobs:
       cache_cargo: true
       concurrency_group: ${{ github.workflow }}-${{ github.ref }}-rooms
       cancel_in_progress: true
-      # Forges rooms of every level, replays their solutions and tries the untouched rooms.
+      # Makes rooms of every level again from the store, replays their solutions and tries the
+      # untouched rooms. Survey does it for all of them.
       build_command: >-
         cargo build --release -p shade-sim --example forge --locked &&
-        for level in 1 2 3 4 5 6 7 8 9; do target/release/examples/forge rooms "$level" 1001 1030 || exit 1; done
+        for level in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do target/release/examples/forge known "$level" 0 60 || exit 1; done
       artifact_paths: ""
 
   merge-ready:

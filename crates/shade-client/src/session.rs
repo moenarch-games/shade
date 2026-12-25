@@ -1,6 +1,6 @@
 //! Which room is being played and which comes next. Rooms are forged from the seed while the
-//! player is in the one before, a few milliseconds a frame; the first rooms of the first seed are
-//! begun at candidates known to be good, so that nobody waits for them.
+//! player is in the one before, a few milliseconds a frame, each from a candidate that is known to be
+//! good, so that nobody waits for it.
 
 use shade_sim::{Forge, Forged, Game, Input, Level};
 use std::sync::Arc;
@@ -8,13 +8,6 @@ use web_time::{Duration, Instant};
 
 /// The seed of who asks for none.
 pub const FIRST_SEED: u32 = 1;
-/// Which candidate of [`FIRST_SEED`]'s rooms is the good one, from
-/// `cargo run --release -p shade-sim --example forge -- openings 1 16`. A wrong number only costs
-/// time: the forge tests whatever it starts at.
-const OPENINGS: [u32; 16] = [
-    8, 4, 47, 49, 8, 15, 1, 14, 120, 5, 28, 151, 27, 686, 120, 2438,
-];
-
 /// A room's place: the seed of the sequence and its number in it, from 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Place {
@@ -48,10 +41,7 @@ impl Place {
     }
 
     fn forge(self) -> Forge {
-        let known = OPENINGS.get(self.number as usize);
-        let known = known.filter(|_| self.seed == FIRST_SEED).copied();
-        let seed = shade_sim::forge::seed_of(u64::from(self.seed), self.number);
-        Forge::from_attempt(seed, self.level(), known.unwrap_or(0))
+        Forge::of_place(u64::from(self.seed), self.number)
     }
 }
 

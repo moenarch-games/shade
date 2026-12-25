@@ -2,9 +2,10 @@
 //! can do. It sees what a person sees and aims as roughly.
 
 use crate::game::{Game, Input, Mode};
-use crate::math::{P3, p3};
+use crate::math::{P2, P3, p3};
 use crate::plan::{self, Hop};
 use crate::props::Handling;
+use crate::reel::{Gait, Hunt, Leg, Mark};
 use crate::room::{Fitting, Thing};
 use std::collections::VecDeque;
 
@@ -17,6 +18,8 @@ pub enum Act {
     Crank { thing: usize, at: f64 },
     /// Open or close a window's shutter.
     Shutter { thing: usize },
+    /// Start a clockwork.
+    Start { thing: usize },
     /// Go through a wall from one solid onto another.
     Cross { from: usize, onto: usize },
     /// Walk to a place on the floor one is on.
@@ -48,12 +51,24 @@ enum Step {
     },
     In,
     Hop(Hop, bool),
+    /// Do nothing until this tick; what comes too late for it looks again.
+    Till(u64, Option<Act>),
+    /// A leg of the way through a moving wall, planned at a tick; whether it has jumped.
+    Leg(Leg, u64, bool),
     Out,
     Wait(u16),
 }
 
+/// What a bot does next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    Do(Input),
+    /// It is looking for a way and wants to be asked again; the game may wait.
+    Think,
+    Done,
+}
+
 /// See the module.
-#[derive(Clone, Debug)]
 pub struct Bot {
     acts: VecDeque<Act>,
     done: usize,
@@ -61,6 +76,13 @@ pub struct Bot {
     last: Input,
     /// Ticks spent on the step.
     spent: u32,
+    /// The search for a way through a moving wall, from which solid onto which.
+    hunt: Option<(Box<Hunt>, usize, usize)>,
+    /// How many ticks late it is with everything it times, or early if less than 0.
+    late: i32,
+    /// The furthest that shadows have carried and lifted it on a way.
+    pub carried: f64,
+    pub lifted: f64,
 }
 
 /// The longest a step may take.
@@ -95,21 +117,59 @@ impl Bot {
             steps: VecDeque::new(),
             last: Input::default(),
             spent: 0,
+            hunt: None,
+            late: 0,
+            carried: 0.0,
+            lifted: 0.0,
         }
     }
 
-    /// The input for the next tick; none when everything is done.
+    /// The same, but so many ticks late with everything that wants timing.
+    #[must_use]
+    pub fn late(mut self, ticks: i32) -> Self {
+        self.late = ticks;
+        self
+    }
+
+    /// What it does in the next tick.
     ///
     /// # Errors
     ///
     /// If it cannot go on.
-    pub fn next(&mut self, game: &Game) -> Result<Option<Input>, Stuck> {
+    pub fn next(&mut self, game: &Game) -> Result<Turn, Stuck> {
         loop {
             let act = self.done.saturating_sub(1);
             let stuck = |why| Stuck { act, why };
+            if let Some((hunt, from, onto)) = &mut self.hunt {
+                let Some(found) = hunt.work() else {
+                    return Ok(Turn::Think);
+                };
+                let again = Act::Cross {
+                    from: *from,
+                    onto: *onto,
+                };
+                self.hunt = None;
+                let way = found.ok_or_else(|| stuck("no way while it moves"))?;
+                self.carried = self.carried.max(way.carried);
+                self.lifted = self.lifted.max(way.lifted);
+                let now = game.ticks();
+                let due =
+                    |ticks: u32| (now + u64::from(ticks)).saturating_add_signed(self.late.into());
+                let route = walk(game, way.stand).map_err(stuck)?;
+                self.steps = [
+                    Step::Walk(route),
+                    Step::Till(due(way.enter), Some(again)),
+                    Step::In,
+                ]
+                .into_iter()
+                .chain(way.legs.iter().map(|&leg| Step::Leg(leg, due(0), false)))
+                .chain([Step::Till(due(way.leave), None), Step::Out])
+                .collect();
+                self.spent = 0;
+            }
             let Some(step) = self.steps.front_mut() else {
                 let Some(act) = self.acts.pop_front() else {
-                    return Ok(None);
+                    return Ok(Turn::Done);
                 };
                 self.done += 1;
                 self.steps = prepare(game, act)
@@ -122,7 +182,10 @@ impl Bot {
                 continue;
             };
             self.spent += 1;
-            if self.spent > PATIENCE {
+            // To wait for what moves is no loss of time.
+            if self.spent > PATIENCE && !matches!(step, Step::Till(..) | Step::Leg(..))
+                || self.spent > 5 * PATIENCE
+            {
                 return Err(stuck("it takes too long"));
             }
             let input = match advance(step, game, self.last, self.spent) {
@@ -130,7 +193,22 @@ impl Bot {
                 Ok(None) => {
                     let step = self.steps.pop_front();
                     self.spent = 0;
+                    if let Some(Step::Till(tick, Some(again))) = step
+                        && game.ticks() > tick + 6
+                    {
+                        // Too late for this chance: it looks for another.
+                        self.steps.clear();
+                        self.acts.push_front(again);
+                        self.done -= 1;
+                        continue;
+                    }
                     if let Some(Step::Look { from, onto }) = step {
+                        if game.things().iter().any(moves) {
+                            let (room, me) = (game.shared_room(), game.figure().at);
+                            let hunt = Hunt::new(room, game.things(), me, from, onto);
+                            self.hunt = Some((Box::new(hunt), from, onto));
+                            continue;
+                        }
                         let way =
                             plan::crossing(game.room(), game.walls(), game.things(), from, onto)
                                 .ok_or_else(|| stuck("the way is gone"))?;
@@ -148,9 +226,29 @@ impl Bot {
                 Err(why) => return Err(stuck(why)),
             };
             self.last = input;
-            return Ok(Some(input));
+            return Ok(Turn::Do(input));
         }
     }
+
+    /// What it does in the next tick, thought out to the end; none when everything is done.
+    ///
+    /// # Errors
+    ///
+    /// If it cannot go on.
+    pub fn input(&mut self, game: &Game) -> Result<Option<Input>, Stuck> {
+        loop {
+            match self.next(game)? {
+                Turn::Do(input) => return Ok(Some(input)),
+                Turn::Think => {}
+                Turn::Done => return Ok(None),
+            }
+        }
+    }
+}
+
+/// Whether it goes by itself just now, or is about to.
+fn moves(thing: &Thing) -> bool {
+    thing.motion.is_some_and(|motion| motion.running)
 }
 
 /// A way for the player on the floor it stands on.
@@ -195,7 +293,7 @@ fn prepare(game: &Game, act: Act) -> Result<Vec<Step>, &'static str> {
                 .chain(steps)
                 .collect())
         }
-        Act::Shutter { thing } => {
+        Act::Shutter { thing } | Act::Start { thing } => {
             let grip = game.things()[thing].grip();
             let steps = [Step::Face(grip, 0), Step::Shutter];
             Ok([Step::Walk(beside(game, grip, 0.55)?)]
@@ -420,6 +518,27 @@ fn advance(
                 ..Input::default()
             }))
         }
+        Step::Till(tick, _) => {
+            if game.ticks() >= *tick {
+                return Ok(None);
+            }
+            Ok(Some(Input::default()))
+        }
+        Step::Leg(leg, start, off) => {
+            let Mode::Wall(wall) = game.mode() else {
+                return Err("it fell out of the wall");
+            };
+            let now = |mark: &Mark| mark.now(&game.walls()[wall], game.lights(), game.pieces());
+            along(
+                leg,
+                *start,
+                off,
+                (me.grounded, me.velocity),
+                now,
+                game,
+                (last, spent),
+            )
+        }
         Step::Look { .. } => Ok(None),
         Step::In => match game.mode() {
             Mode::Wall(_) => Ok(None),
@@ -483,6 +602,72 @@ fn advance(
                 };
             }
             Ok(Some(toward(hop.to.u)))
+        }
+    }
+}
+
+/// A leg of a way through a moving wall: everything it aims at goes with the ground it is on.
+fn along(
+    leg: &Leg,
+    start: u64,
+    off: &mut bool,
+    (grounded, velocity): (bool, physics_engine::approximate::Vector),
+    now: impl Fn(&Mark) -> P2,
+    game: &Game,
+    (last, spent): (Input, u32),
+) -> Result<Option<Input>, &'static str> {
+    let at = game.on_wall();
+    let due = |ticks: u32| game.ticks() >= start + u64::from(ticks);
+    let toward = |u: f64| Input {
+        x: hundredths((u - at.u) / 0.15),
+        ..Input::default()
+    };
+    let still = velocity.0.abs() < 0.4;
+    let (from, to) = (now(&leg.from), now(&leg.to));
+    let near = |mark: P2| (mark.u - at.u).abs() < 0.07 && still && grounded;
+    // It keeps its place on its ground without treading about.
+    let keep = |mark: P2| {
+        if near(mark) {
+            Input::default()
+        } else {
+            toward(mark.u)
+        }
+    };
+    match leg.gait {
+        Gait::Stay => Ok((!due(leg.until)).then(|| keep(to))),
+        Gait::Walk => {
+            if !due(leg.at) {
+                return Ok(Some(keep(from)));
+            }
+            if near(to) {
+                return if (at.v - to.v).abs() < 0.45 {
+                    Ok(None)
+                } else {
+                    Err("it walked elsewhere")
+                };
+            }
+            Ok(Some(toward(to.u)))
+        }
+        Gait::Jump | Gait::Drop => {
+            if !*off {
+                if !due(leg.at) || !near(from) {
+                    return Ok(Some(keep(from)));
+                }
+                *off = true;
+                return Ok(Some(Input {
+                    jump: leg.gait == Gait::Jump,
+                    ..toward(to.u)
+                }));
+            }
+            let landed = grounded && !last.jump && velocity.1 <= 0.0;
+            if landed && spent > 8 && ((to.v - at.v).abs() < 0.45 || leg.gait == Gait::Jump) {
+                return if (at.v - to.v).abs() < 0.45 {
+                    Ok(None)
+                } else {
+                    Err("it landed elsewhere")
+                };
+            }
+            Ok(Some(toward(to.u)))
         }
     }
 }

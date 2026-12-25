@@ -70,10 +70,36 @@ What works today is described in the [README](../../README.md).
   generator writes that data, and a person or an editor could as well. Recommended next: a handful of
   handmade rooms at the points where a new idea is taught, generated ones between them.
 - **Q12** How hard should it get, and in which order? Interim: cross only, move one thing, move a lamp
-  nearer, lower or higher, turn a thing, two things, two lamps, two crossings, then mixed; every
-  room is about one screen large. Recommended to let the owner play the first sixteen and say where
-  it drags.
+  nearer, lower or higher, turn a thing, two things, two lamps, two crossings; then what moves: ride along,
+  be lifted, start it yourself, wait for the rhythm, choose what stands in the light and start it; then
+  everything mixed. Every room is about one screen large. The first moving room is number 17, and the menu
+  leads straight to it. Recommended to let the owner play the first twenty-eight and say where it drags;
+  if the first eight levels feel long, to bring riding forward to room 9.
 - **Q13** Where do the models live? Interpretation of D6, open to correction: asset-tooling builds the kit
   with Blender, Shade pins a release of it and takes sizes, bodies and shadow outlines from its
   descriptor. Recommended.
 - **Q14** Is falling punished? Interim: no lives, no timer; one is put back at once. Recommended to keep.
+- **Q15** Which kinds of moving light are there? Interim: a lamp on a trolley that goes along the wall (its
+  shadows carry) or nearer to it (they swell), a lamp on a hoist with a counterweight (they rise as it
+  sinks), a pendulum (they swing), and a lantern with one open side that turns (they come and go).
+  Recommended to keep these, and to add candles that burn down or a projector only when a room asks for one.
+- **Q16** What goes by itself, and what does the player start? Interim: the first rooms of an idea go by
+  themselves, to and fro for ever, so there is always a next time. From level 12 on the player winds a
+  clockwork; it ticks for three to five seconds, which is the time to get into the wall, then the lamp goes
+  once to the other end, and the next winding brings it back. Pendulums and lanterns, once started, go on.
+  Recommended to keep: what the player started feels like theirs, and a run that is missed costs a walk.
+- **Q17** Is the path of a moving shadow shown on the wall? Interim: no. The room shows it: a rail with
+  buffers at both ends, a rod with a collar for the hoist, the counterweight. A trace on the wall would look
+  like ground that is none. Recommended to let the owner try level 12 first, and if it is guesswork, to show
+  the outline at the far end while the clockwork's key is in reach.
+- **Q18** How much slack must a solution leave? Interim: a room is only handed out if the same solution also
+  works 0.15 seconds too early and 0.2 and 0.4 seconds too late throughout, no jump depends on more than 95 %
+  of the player's leap, and nobody has to stand on a slope steeper than about 48 degrees. A miss puts one
+  back where one stepped in. Recommended to keep, and to widen it if the owner finds rooms hectic.
+- **Q19** Do things move as well as lights? Interim: no. The simulation could: a shadow carries by the point
+  of the thing that throws it, whichever of the two moves. Recommended as the next milestone's idea: a cart
+  that carries a cast past a lamp, which is the same riddle seen from the other side.
+- **Q20** Do seeds stay endless? Interim: a seed deals its rooms from a store of some hundred per level
+  that a machine has found and proven beforehand, in an order of its own, and none comes twice before all of
+  its level came. To find a good room takes the machine seconds to minutes, to make a known one a fraction of
+  a second, so nobody waits. Recommended to keep and let the store grow.

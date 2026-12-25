@@ -1,47 +1,78 @@
 name: Survey
 
-# Forges several hundred rooms of every level, started by hand: what is thrown away and why, how long
-# the solutions and the forging are, natively and as wasm32. A room whose solution does not replay, or
-# that somebody leaves without touching anything, fails it. Validate does the same for thirty.
+# Started by hand. Makes every room of the store again, natively and some as wasm32: how long that takes,
+# whether each is the room it was, whether its solution solves it and nobody leaves it untouched. With
+# `hunt` seconds it first looks for new rooms instead, on many machines, says what was thrown away and
+# why, and leaves a new `rooms.txt` as an artifact.
 on:
   workflow_dispatch:
     inputs:
+      hunt:
+        description: Seconds each machine looks for new rooms (0 checks the store)
+        default: "0"
+      levels:
+        description: Levels
+        default: "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]"
       from:
-        description: First seed
-        default: "2001"
-      to:
-        description: Last seed
-        default: "2300"
-      wasm_to:
-        description: Last seed as wasm32
-        default: "2040"
+        description: First part of the candidates; each machine takes four
+        default: "0"
 
 permissions:
   contents: read
 
 jobs:
-  rooms:
+  store:
+    if: ${{ inputs.hunt == '0' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        level: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        level: ${{ fromJSON(inputs.levels) }}
     env:
       LEVEL: ${{ matrix.level }}
-      FROM: ${{ inputs.from }}
-      TO: ${{ inputs.to }}
-      WASM_TO: ${{ inputs.wasm_to }}
     steps:
       - uses: actions/checkout@v7
       - run: rustup target add wasm32-wasip1
       - run: cargo build --release -p shade-sim --example forge --locked
       - run: cargo build --release -p shade-sim --example forge --locked --target wasm32-wasip1
       - name: Native
-        run: target/release/examples/forge rooms "$LEVEL" "$FROM" "$TO" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: target/release/examples/forge known "$LEVEL" 0 100000 | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
       - name: wasm32
         run: >-
           node --no-warnings scripts/wasi-run.mjs target/wasm32-wasip1/release/examples/forge.wasm
-          rooms "$LEVEL" "$FROM" "$WASM_TO" | tee -a "$GITHUB_STEP_SUMMARY"
+          known "$LEVEL" 0 60 | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
+
+  hunt:
+    if: ${{ inputs.hunt != '0' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        level: ${{ fromJSON(inputs.levels) }}
+        machine: [0, 1]
+    env:
+      LEVEL: ${{ matrix.level }}
+      MACHINE: ${{ matrix.machine }}
+      FROM: ${{ inputs.from }}
+      SECONDS_EACH: ${{ inputs.hunt }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release -p shade-sim --example forge --locked
+      - run: |
+          mkdir -p found
+          for i in 0 1 2 3; do
+            part=$((FROM + MACHINE * 4 + i))
+            target/release/examples/forge hunt "$LEVEL" "$part" "$SECONDS_EACH" >"found/$LEVEL-$part.txt" 2>"part-$part.log" &
+          done
+          wait
+          cat part-*.log | tee -a "$GITHUB_STEP_SUMMARY"
+          wc -l found/*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: found-${{ matrix.level }}-${{ matrix.machine }}
+          path: found

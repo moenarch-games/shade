@@ -407,7 +407,8 @@ struct Node {
 /// Everything found so far: a figure for each place of each look.
 struct Search {
     nodes: Vec<Node>,
-    seen: Vec<Vec<bool>>,
+    /// For each place of each look the node there, counted from one.
+    seen: Vec<Vec<usize>>,
 }
 
 impl Search {
@@ -418,15 +419,14 @@ impl Search {
         }
     }
 
-    fn knows(&self, reel: &Reel, stance: &Stance) -> bool {
-        let seen = reel.index(stance.look).and_then(|index| {
-            let number = reel.looks[index].columns.number(stance.place);
-            self.seen.get(index)?.get(number).copied()
-        });
-        seen == Some(true)
+    /// The node that was there first.
+    fn holder(&self, reel: &Reel, stance: &Stance) -> Option<usize> {
+        let index = reel.index(stance.look)?;
+        let number = reel.looks[index].columns.number(stance.place);
+        self.seen.get(index)?.get(number)?.checked_sub(1)
     }
 
-    /// Whether nobody was there at that moment yet.
+    /// Whether nobody was there at that moment yet. The next node is the one that is now.
     fn is_new(&mut self, reel: &Reel, stance: &Stance) -> bool {
         let Some(index) = reel.index(stance.look) else {
             return false;
@@ -436,8 +436,13 @@ impl Search {
             self.seen.resize_with(index + 1, Vec::new);
         }
         let seen = &mut self.seen[index];
-        seen.resize(columns.count, false);
-        !std::mem::replace(&mut seen[columns.number(stance.place)], true)
+        seen.resize(columns.count, 0);
+        let first = &mut seen[columns.number(stance.place)];
+        let is_new = *first == 0;
+        if is_new {
+            *first = self.nodes.len() + 1;
+        }
+        is_new
     }
 }
 
@@ -719,6 +724,16 @@ impl Wallwork {
             }
             self.due[stance.look].push(self.search.nodes.len());
             self.search.nodes.push(Node { stance, from, how });
+        } else if !matches!(how, Move::Air(_)) {
+            // Who gets to the same place in the same time on foot need not leap: a leap comes down
+            // looks later and so is told of first. Nothing leads on from there yet.
+            let holder = self.search.holder(&self.reel, &stance);
+            if let Some(node) = holder.and_then(|i| self.search.nodes.get_mut(i))
+                && node.stance.look == stance.look
+                && matches!(node.how, Move::Air(_))
+            {
+                *node = Node { stance, from, how };
+            }
         }
     }
 
@@ -798,8 +813,10 @@ impl Wallwork {
                 news.push((how, next));
             });
             for (how, next) in news {
-                if self.search.knows(&self.reel, &next)
-                    || matches!(how, Move::Air(_)) && !forgives(&self.reel, &stance, how, &next)
+                let leaps = matches!(how, Move::Air(_));
+                if leaps
+                    && (self.search.holder(&self.reel, &next).is_some()
+                        || !forgives(&self.reel, &stance, how, &next))
                 {
                     continue;
                 }

@@ -873,8 +873,8 @@ impl Stage {
     }
 
     /// Brings everything to where the game was `early` ticks ago, less than one: the lamps that move
-    /// by themselves and the shadows they throw, both from that very moment. `share` is how far the view is in the wall, `eye`
-    /// where it is seen from.
+    /// by themselves and the shadows they throw, both from that very moment. `share` is how far the
+    /// view is in the wall, `eye` where it is seen from.
     #[allow(clippy::cast_possible_truncation)]
     pub fn show(&mut self, world: &mut World, game: &Game, early: f64, (share, eye): (f32, Vec3)) {
         // Walls seen from behind are not shown.

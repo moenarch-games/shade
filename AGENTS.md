@@ -23,9 +23,21 @@ the pitch and the commands.
 
 ## Checks
 
-- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`, `cargo test --workspace --locked`
-- `scripts/cross-build-hashes.sh` after a change to the simulation
+Before a push, run here:
+
+- `cargo fmt --all -- --check`
+- `cargo clippy` and `cargo test --locked` for what changed: `-p shade-sim` or `-p shade-client`, and a test's name where one covers it
+- `scripts/fetch-kit.sh && python3 -I scripts/gen-props.py --check` after moving the kit's pin
+
+CI (`Validate`) runs these on every pull request. Run one here only to reproduce a failure, with `heavy` in front:
+
+- `rust`: `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`, `cargo test --workspace --all-features --locked`, and `scripts/cross-build-hashes.sh`, the same rooms and solutions on native and wasm32
+- `wasm`: `cargo check --workspace --lib --target wasm32-unknown-unknown --locked`
+- `rooms`: `--example forge -- known LEVEL 0 60`, sixty rooms of every level from the store
+- `browser`: `scripts/build-web.sh`, then `node scripts/check-web.mjs OUT` (needs Playwright): the first room, solved in headless Chromium on the WebGL 2 lane, and with `--room 17` the way through the first room whose lamp moves. Its pictures are the run's artifact `web-check`: `gh run download RUN -n web-check`. Look at them after a change to the page
+
+Tools for looking at a result, started with `heavy` here:
+
 - `cargo run --release -p shade-sim --example forge -- rooms LEVEL FROM TO` after a change to rules, props or the forge: what was thrown away and why, how long solutions are, how long forging takes, and whether every solution replays. `show LEVEL SEED` prints one room and its solution.
 - `gh workflow run survey.yml` makes every room of the store again on GitHub, natively and some as `wasm32`. With `-f hunt=1500 -f levels='[10,11]'` it looks for new rooms instead: the artifacts' lines, one line a level, are the new `rooms.txt`.
 - `cargo run --release -p shade-client -- --room 3 --way --frames 400 --every 50 --screenshot shot.png` plays the forge's solution offscreen and writes pictures; without a GPU set `WGPU_FORCE_FALLBACK_ADAPTER=1`. Look at them after a change to the client.
-- `scripts/build-web.sh && node scripts/check-web.mjs OUT` after a change to the page: the first room, solved in headless Chromium on the WebGL 2 lane; `--room 17` shows the way through the first room whose lamp moves.

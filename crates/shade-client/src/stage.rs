@@ -7,6 +7,7 @@ use crate::kit::{Kit, Layer, Placed, unlit};
 use crate::painter::{BRIGHTEST, Canvas, Shine, grain};
 use crate::release::Release;
 use crate::shape::Shaper;
+use crate::works::{self, Part};
 use render_engine::glam::{Mat3, Mat4, Quat, Vec3};
 use render_engine::material::{Sampler, StandardMaterial, TextureData};
 use render_engine::mesh::MeshData;
@@ -90,6 +91,8 @@ struct Shown {
     layers: Vec<Drawn>,
     /// A rail lamp's head, a window's leaves.
     moving: Vec<Drawn>,
+    /// Which part of a lamp that moves by itself each layer is.
+    parts: Vec<Part>,
 }
 
 /// See the module.
@@ -106,7 +109,8 @@ pub struct Stage {
     shadow: Vec<Drawn>,
     /// Where the figure would be on the wall if it stepped in now.
     ghost: Vec<Drawn>,
-    painted: Option<u64>,
+    /// The game's revision that is painted, and which moment before it.
+    painted: Option<(u64, u64)>,
 }
 
 /// The plaster tile's side in texels.
@@ -119,14 +123,14 @@ fn color(thing: &Thing) -> Vec3 {
     match thing.kind.as_str() {
         "lamp.window" => Vec3::new(0.62, 0.80, 1.08),
         "lamp.lantern" => Vec3::new(1.06, 0.74, 0.42),
-        "lamp.mast" | "lamp.rail" => Vec3::new(1.02, 0.88, 0.66),
+        "lamp.mast" | "lamp.rail" | "lamp.trolley" | "lamp.hoist" => Vec3::new(1.02, 0.88, 0.66),
         _ => Vec3::new(1.05, 0.82, 0.54),
     }
 }
 
-/// How the lights of the room shine on plaster, in the simulation's order.
-pub fn shines(things: &[Thing]) -> Vec<Shine> {
-    let (of, lights) = scene::lights(things);
+/// How the lights of the room shine on plaster `late` ticks from now, in the simulation's order.
+pub fn shines(things: &[Thing], late: f64) -> Vec<Shine> {
+    let (of, lights) = scene::lights_at(things, late);
     of.iter()
         .zip(&lights)
         .map(|(&i, light)| Shine {
@@ -136,9 +140,9 @@ pub fn shines(things: &[Thing]) -> Vec<Shine> {
         .collect()
 }
 
-/// The engine's lights: what they do to everything but plaster.
-pub fn lamps(things: &[Thing]) -> (Vec<PointLight>, Vec<SpotLight>) {
-    let (of, lights) = scene::lights(things);
+/// The engine's lights `late` ticks from now: what they do to everything but plaster.
+pub fn lamps(things: &[Thing], late: f64) -> (Vec<PointLight>, Vec<SpotLight>) {
+    let (of, lights) = scene::lights_at(things, late);
     let (mut points, mut spots) = (Vec::new(), Vec::new());
     for (&i, light) in of.iter().zip(&lights) {
         let Source::Point(at) = light.source else {
@@ -656,6 +660,21 @@ impl Stage {
                 .map(|layer| Drawn::of(world, layer, place))
                 .collect()
         };
+        if thing.motion.is_some() {
+            #[allow(clippy::cast_possible_truncation)]
+            let top = room.size.y as f32;
+            let (mut layers, mut parts) = (Vec::new(), Vec::new());
+            for (name, part) in works::parts(thing, top) {
+                let shown = hang(self, name, part.place(thing, 0.0));
+                parts.extend(shown.iter().map(|_| part));
+                layers.extend(shown);
+            }
+            return Shown {
+                layers,
+                moving: Vec::new(),
+                parts,
+            };
+        }
         match &thing.fitting {
             None => {
                 let mut layers = hang(self, &thing.kind, place);
@@ -674,6 +693,7 @@ impl Stage {
                 Shown {
                     layers,
                     moving: Vec::new(),
+                    parts: Vec::new(),
                 }
             }
             Some(Fitting::Rail {
@@ -735,7 +755,11 @@ impl Stage {
                 let mut shown = instance(mesh, iron, layout);
                 shown.shadow = ShadowCasting::NONE;
                 layers.push(Drawn::new(world, shown));
-                Shown { layers, moving }
+                Shown {
+                    layers,
+                    moving,
+                    parts: Vec::new(),
+                }
             }
             Some(Fitting::Window {
                 opening, handle, ..
@@ -841,13 +865,18 @@ impl Stage {
             casts: false,
         };
         let moving = [Drawn::of(world, leaf, place), Drawn::of(world, leaf, place)].into();
-        Shown { layers, moving }
+        Shown {
+            layers,
+            moving,
+            parts: Vec::new(),
+        }
     }
 
-    /// Brings everything to where the game is. `share` is how far the view is in the wall, `eye`
+    /// Brings everything to where the game was `early` ticks ago, less than one: the lamps that move
+    /// by themselves and the shadows they throw, both from that very moment. `share` is how far the view is in the wall, `eye`
     /// where it is seen from.
     #[allow(clippy::cast_possible_truncation)]
-    pub fn show(&mut self, world: &mut World, game: &Game, share: f32, eye: Vec3) {
+    pub fn show(&mut self, world: &mut World, game: &Game, early: f64, (share, eye): (f32, Vec3)) {
         // Walls seen from behind are not shown.
         for pane in &mut self.panes {
             let seen = (eye - pane.origin).dot(pane.normal) > 0.05;
@@ -859,6 +888,12 @@ impl Stage {
         let fade = 1.0 + (GHOST - 1.0) * (share * 1.6).clamp(0.0, 1.0);
         for (thing, shown) in game.things().iter().zip(&mut self.things) {
             let place = Mat4::from_translation(vec3(thing.at)) * turned(thing.turn);
+            if thing.motion.is_some() {
+                for (layer, part) in shown.layers.iter_mut().zip(&shown.parts) {
+                    layer.set(world, part.place(thing, -early), fade);
+                }
+                continue;
+            }
             match &thing.fitting {
                 None => {
                     for layer in &mut shown.layers {
@@ -896,12 +931,17 @@ impl Stage {
                 }
             }
         }
-        if self.painted != Some(game.revision()) {
-            self.painted = Some(game.revision());
-            let shines = shines(game.things());
+        let runs = |thing: &Thing| thing.motion.is_some_and(|motion| motion.running);
+        let moving = game.things().iter().any(runs);
+        let moment = (game.revision(), if moving { early.to_bits() } else { 0 });
+        if self.painted != Some(moment) {
+            self.painted = Some(moment);
+            let before = moving.then(|| game.shadows_before(early));
+            let shadows = before.as_deref().unwrap_or(game.shadows());
+            let shines = shines(game.things(), if moving { -early } else { 0.0 });
             for (i, fresco) in self.frescoes.iter_mut().enumerate() {
                 let canvas = &mut fresco.canvas;
-                canvas.paint(&game.walls()[i], &game.shadows()[i], &shines);
+                canvas.paint(&game.walls()[i], &shadows[i], &shines);
                 let size = (canvas.width as u32, canvas.height as u32);
                 world.write_texture(fresco.texture, (0, 0), size, &canvas.pixels);
             }
@@ -1055,10 +1095,10 @@ mod tests {
         for level in [1, 5, 8, 3] {
             let game = Game::new(Forge::new(4, Level(level)).finish().room);
             stage.begin(&mut world, &game);
-            stage.show(&mut world, &game, 0.0, Vec3::new(4.0, 3.0, 20.0));
+            stage.show(&mut world, &game, 0.0, (0.0, Vec3::new(4.0, 3.0, 20.0)));
             assert_eq!(stage.things.len(), game.things().len());
             assert_eq!(stage.frescoes.len(), game.walls().len());
-            assert_eq!(stage.painted, Some(game.revision()));
+            assert_eq!(stage.painted, Some((game.revision(), 0)));
         }
         stage.clear(&mut world);
         assert!(stage.solids.is_empty() && stage.panes.is_empty() && stage.meshes.is_empty());

@@ -8,6 +8,10 @@ you run and jump on. Move a crate nearer to the lamp and its shadow becomes a cl
 it becomes a tower. Step out of the wall where there is a floor behind you, and you stand somewhere in
 the room you could not walk to.
 
+Then the lamps begin to move, and with them the ground. A lamp that rolls along a rail sends its shadows
+the other way, and one of them carries you over the gap. A lamp that sinks on its hoist lifts you to a
+ledge. Some lamps go by themselves; others you wind up, and then you had better be in the wall.
+
 Rooms are generated from a seed, and each has been solved by a machine before you see it.
 
 **Play it in the browser: <https://moenarch-games.github.io/shade/>** (keyboard or gamepad; there are no
@@ -29,7 +33,7 @@ Room 5 of seed 1, solved by the game's own "Show me the way".
 | Move | WASD or arrows | left stick |
 | Jump | Space | A |
 | Into the wall, and out | F or Enter | Y |
-| Take hold, let go; pick up, put down | E | X |
+| Take hold, let go; pick up, put down; wind a clockwork | E | X |
 | Turn what you hold | Q | B |
 | Take back a step / start the room over | Z / R | LB / Back |
 | Look from the side | , and . | right stick |
@@ -37,7 +41,12 @@ Room 5 of seed 1, solved by the game's own "Show me the way".
 | Menu: volume, keys, seed | Escape | Start |
 
 Every key can be rebound in the menu. A seed is a series of rooms: the same number gives the same rooms on
-every machine, and they get harder as you go.
+every machine, and they get harder as you go. The lamps begin to move in room 17; **Moving lamps** in the
+menu leads straight there.
+
+What moves only ever moves slowly, and its whole way can be seen in the room: a rail with a buffer at each
+end, a rod with a collar for a hoist. A shadow carries whoever stands on it. If it goes from under you, or
+squeezes you against something, you are back where you stepped in, and nothing is lost.
 
 ## Run it
 
@@ -53,7 +62,8 @@ Linux needs the ALSA headers (`libasound2-dev`).
 The shadows on a plaster wall are worked out once, as polygons, from the lamps and the outlines of what
 stands before them. The simulation stands on those polygons and the picture is painted from the same ones,
 so what looks like ground is ground. Floors and bricks, where nobody walks as a shadow, take the renderer's
-own soft shadows.
+own soft shadows. When a lamp moves, the polygons are worked out anew for every tick and for every picture
+between two ticks.
 
 Contributors start at [AGENTS.md](AGENTS.md); what is decided and what is open is in the
 [Decision Atlas](docs/decisions/atlas.md).

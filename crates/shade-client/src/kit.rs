@@ -166,8 +166,7 @@ impl Kit {
         }
         let mut built = standin(&self.palette, name);
         if let (Some(surface), Some(model)) = (self.surface, self.models.get(name)) {
-            // A lamp's own foot would stand in its light.
-            let casts = !name.starts_with("lamp.");
+            let casts = casts(name);
             built.retain(|&(_, material, _)| material == self.palette.glow);
             built.push((model.clone(), surface, casts));
         }
@@ -182,6 +181,23 @@ impl Kit {
         self.made.insert(name.to_owned(), layers.clone());
         layers
     }
+}
+
+/// Whether a piece casts shadows in the room. A lamp's own foot would stand in its light, and so would
+/// the box that moves it: cranked low, the lamp threw that box's shadow about its own post.
+fn casts(name: &str) -> bool {
+    const NOT: [&str; 9] = [
+        "lamp.",
+        "crank",
+        "clockwork",
+        "rail.",
+        "trolley.",
+        "hoist.",
+        "pendulum.",
+        "lantern.",
+        "turntable",
+    ];
+    !NOT.iter().any(|part| name.starts_with(part))
 }
 
 type Built = Vec<(MeshData, MaterialId, bool)>;
@@ -453,9 +469,170 @@ fn standin(p: &Palette, name: &str) -> Built {
             of.bar(v(0.0, 0.63, 0.2), v(0.0, 0.93, 0.2), (0.01, 0.01), 6);
             of.bar(v(0.0, 0.78, 0.13), v(0.0, 0.78, 0.22), (0.02, 0.02), 8);
         }
-        _ => figure(&mut b, name),
+        _ if !works(&mut b, name) => figure(&mut b, name),
+        _ => {}
     }
-    b.finish()
+    let mut built = b.finish();
+    for (_, _, shades) in &mut built {
+        *shades &= casts(name);
+    }
+    built
+}
+
+/// The pieces of the lamps that move by themselves. Those that are stretched are a metre long; the
+/// lamps have their flame at the origin.
+fn works(b: &mut Bench, name: &str) -> bool {
+    let p = b.palette;
+    match name {
+        "clockwork" => {
+            b.block(
+                p.boards,
+                v(-0.18, 0.0, -0.14),
+                v(0.18, 0.08, 0.14),
+                0.01,
+                82,
+            );
+            b.block(
+                p.timber,
+                v(-0.15, 0.08, -0.12),
+                v(0.15, 0.94, 0.12),
+                0.01,
+                83,
+            );
+            b.block(
+                p.boards,
+                v(-0.18, 0.94, -0.14),
+                v(0.18, 1.0, 0.14),
+                0.01,
+                84,
+            );
+            // The dial about the key.
+            b.of(p.brass, true)
+                .bar(v(0.0, 0.72, 0.11), v(0.0, 0.72, 0.135), (0.12, 0.12), 24);
+        }
+        "clockwork.key" => {
+            let of = b.of(p.iron, true);
+            of.bar(v(0.0, 0.0, -0.04), v(0.0, 0.0, 0.05), (0.014, 0.014), 8);
+            of.bar(v(-0.11, 0.0, 0.05), v(0.11, 0.0, 0.05), (0.022, 0.022), 8);
+            for x in [-0.09, 0.09] {
+                of.bar(v(x, -0.03, 0.05), v(x, 0.03, 0.05), (0.03, 0.03), 8);
+            }
+        }
+        "rail.bar" => {
+            b.of(p.iron, true)
+                .bar(Vec3::ZERO, Vec3::X, (0.022, 0.022), 10);
+        }
+        "rail.hanger" | "hoist.guide" | "hoist.cord" => {
+            let thick = if name == "hoist.cord" { 0.006 } else { 0.010 };
+            b.of(p.iron, true)
+                .bar(Vec3::ZERO, Vec3::Y, (thick, thick), 6);
+        }
+        "rail.stop" => b.block(
+            p.brass,
+            v(-0.03, -0.06, -0.045),
+            v(0.03, 0.05, 0.045),
+            0.006,
+            85,
+        ),
+        "hoist.stop" => b.block(
+            p.brass,
+            v(-0.05, -0.02, -0.05),
+            v(0.05, 0.02, 0.05),
+            0.006,
+            86,
+        ),
+        "trolley.lamp" => {
+            shade(b);
+            b.block(
+                p.brass,
+                v(-0.12, 0.15, -0.035),
+                v(0.12, 0.19, 0.035),
+                0.006,
+                87,
+            );
+            for x in [-0.08, 0.08] {
+                b.of(p.iron, true)
+                    .bar(v(x, 0.21, -0.03), v(x, 0.21, 0.03), (0.045, 0.045), 14);
+            }
+        }
+        "hoist.lamp" | "pendulum.lamp" => shade(b),
+        "hoist.pulley" => {
+            b.block(p.iron, v(-0.08, -0.06, -0.05), v(0.5, 0.0, 0.05), 0.006, 88);
+            for x in [0.0, 0.42] {
+                b.of(p.brass, true)
+                    .bar(v(x, -0.1, -0.02), v(x, -0.1, 0.02), (0.08, 0.08), 18);
+            }
+        }
+        "hoist.weight" => b.turned(
+            p.iron,
+            Vec3::ZERO,
+            &[(0.05, -0.26), (0.075, -0.24), (0.075, -0.06), (0.02, 0.0)],
+            14,
+        ),
+        "pendulum.pivot" => {
+            b.block(p.iron, v(-0.07, 0.02, -0.07), v(0.07, 0.2, 0.07), 0.008, 89);
+            b.of(p.brass, true)
+                .bar(v(0.0, 0.0, -0.09), v(0.0, 0.0, 0.09), (0.03, 0.03), 12);
+        }
+        "pendulum.rod" => {
+            b.of(p.iron, true)
+                .bar(Vec3::ZERO, Vec3::NEG_Y, (0.013, 0.013), 8);
+        }
+        "lantern.housing" => {
+            // Open towards +Z.
+            for x in [-0.15, 0.13] {
+                b.block(
+                    p.iron,
+                    v(x, -0.18, -0.15),
+                    v(x + 0.02, 0.18, 0.15),
+                    0.004,
+                    93,
+                );
+            }
+            b.block(
+                p.iron,
+                v(-0.15, -0.18, -0.15),
+                v(0.15, 0.18, -0.13),
+                0.004,
+                94,
+            );
+            b.block(
+                p.brass,
+                v(-0.17, -0.21, -0.17),
+                v(0.17, -0.18, 0.17),
+                0.006,
+                95,
+            );
+            b.block(
+                p.brass,
+                v(-0.17, 0.18, -0.17),
+                v(0.17, 0.21, 0.17),
+                0.006,
+                96,
+            );
+            b.turned(
+                p.brass,
+                Vec3::ZERO,
+                &[(0.13, 0.21), (0.05, 0.26), (0.02, 0.29)],
+                16,
+            );
+            b.bulb(Vec3::ZERO, 0.05);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// A flame under a brass shade.
+fn shade(b: &mut Bench) {
+    let p = b.palette;
+    b.bulb(Vec3::ZERO, 0.06);
+    b.of(p.brass, false).turned(
+        Mat4::IDENTITY,
+        &[(0.17, 0.02), (0.15, 0.08), (0.07, 0.15), (0.03, 0.17)],
+        1.0,
+        18,
+    );
 }
 
 /// A lamp on its foot, the bulb at `height`.

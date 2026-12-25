@@ -24,7 +24,19 @@ touch controls yet).
 | ![In the wall, the figure stands on the shadow of steps](docs/pictures/shadow.jpg) | ![The figure stands on the high ledge by the door](docs/pictures/out.jpg) |
 | The shadow of the steps is ground now. | Step out on the ledge no one could reach. |
 
-Room 5 of seed 1, solved by the game's own "Show me the way".
+When the lamps move:
+
+| | |
+| --- | --- |
+| ![A lamp on a rail stands at its far end, and the shadows of a stone hand and an arch reach over the gap](docs/pictures/rail.jpg) | ![The figure stands beside the clockwork of a lamp on a hoist](docs/pictures/wind.jpg) |
+| A lamp rolls to and fro on its rail, and the shadows reach over the gap and draw back. | Here the player sets it going: wind the clockwork, and be quick. |
+| ![In the wall, the figure stands on the shadow of the stone hand, above the floor](docs/pictures/ride-1.jpg) | ![Three quarters of a second later the same shadow has carried it out over the gap](docs/pictures/ride-2.jpg) |
+| Step onto the shadow of the hand … | … and it carries you out, 0.75 seconds later. |
+| ![The figure stands on the low shadow of the arch, far below the ledge](docs/pictures/rise-1.jpg) | ![The lamp has sunk, the shadow has risen, and the figure jumps for the ledge](docs/pictures/rise-2.jpg) |
+| The lamp sinks, the shadow of the arch rises … | … until a jump reaches the ledge by the door. |
+
+All played by the game's own "Show me the way": rooms 17 and 21 of seed 1 below, a room of an earlier
+version above.
 
 ## How to play
 

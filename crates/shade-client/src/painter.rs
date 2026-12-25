@@ -501,7 +501,7 @@ mod tests {
             ))
             .unwrap();
             let mut game = Game::new(std::sync::Arc::new(room));
-            let wall = game.walls()[0].clone();
+            let wall = game.walls()[0];
             let mut canvas = Canvas::new(&wall, &[1.0], 1);
             let (mut before, mut moved, mut dark) = (game.shadows()[0].clone(), 0, 0);
             for tick in 1..=200 {

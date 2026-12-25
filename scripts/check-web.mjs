@@ -93,12 +93,27 @@ try {
 
   if (room === 1) {
     // By hand: to the back wall, into it, along it, and out again somewhere else.
-    await hold(["KeyW"], "the wall", (s) => s.can_cross);
+    // Something may stand before it: then past that, sideways.
+    const stuck = (from, where) => {
+      let last = from;
+      return (s) => {
+        if (s.ticks < last.ticks + 20) return false;
+        const still = where(s).every((x, i) => Math.abs(x - where(last)[i]) < 0.05);
+        last = s;
+        return still;
+      };
+    };
+    const stands = stuck(loaded, (s) => s.at);
+    const before = await hold(["KeyW"], "the wall or a thing before it", (s) => s.can_cross || stands(s));
+    if (!before.can_cross) await hold(["KeyW", "KeyD"], "the wall past the thing", (s) => s.can_cross);
     await page.keyboard.press("KeyF", { delay: 30 });
     const inside = await until("stepping in", (s) => s.mode === "wall" && s.grounded);
     await picture("in-the-wall");
-    const way = inside.on_wall[0] > 3 ? ["KeyA", -1] : ["KeyD", 1];
-    await hold([way[0]], "running", (s) => (s.on_wall[0] - inside.on_wall[0]) * way[1] > 0.4 && s.can_cross);
+    const ran = (s) => Math.abs(s.on_wall[0] - inside.on_wall[0]) > 0.4 && s.can_cross;
+    const ways = inside.on_wall[0] > 3 ? ["KeyA", "KeyD"] : ["KeyD", "KeyA"];
+    const blocked = stuck(inside, (s) => s.on_wall);
+    const run = await hold([ways[0]], "running", (s) => ran(s) || blocked(s));
+    if (!ran(run)) await hold([ways[1]], "running the other way", ran);
     await page.keyboard.press("KeyF", { delay: 30 });
     const out_again = await until("stepping out", (s) => s.mode === "room");
     console.log("stepped in and out by hand:", brief(out_again));

@@ -99,6 +99,10 @@ pub struct Bot {
 
 /// The longest a step may take.
 const PATIENCE: u32 = 900;
+/// How high it jumps in the room without having to try twice.
+const EASY: f64 = 0.5;
+/// How many ticks it waits for a thing to lift it that high.
+const PATIENT: u32 = 720;
 
 #[allow(clippy::cast_possible_truncation)]
 fn hundredths(value: f64) -> i8 {
@@ -601,6 +605,10 @@ fn advance(
             }
             // The gap between the edge and what it stands on, at the least.
             if me.grounded && off.length() > 1.3 {
+                return Ok(Some(Input::default()));
+            }
+            // What rises brings the edge within a jump: until then it stands, not hops against it.
+            if me.grounded && solid.to.y - me.at.y > EASY && spent < PATIENT {
                 return Ok(Some(Input::default()));
             }
             Ok(Some(Input {

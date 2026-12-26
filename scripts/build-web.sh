@@ -30,7 +30,7 @@ cargo build -p shade-client --lib --target wasm32-unknown-unknown --release --lo
 rm -rf web/dist
 "$bindgen" "${flags[@]}" --target web --no-typescript --out-dir web/dist \
   target/wasm32-unknown-unknown/release/shade_client.wasm
-cp web/index.html web/dist/
+cp web/index.html web/icon.svg web/dist/
 scripts/fetch-webgl.sh
 scripts/fetch-kit.sh
 cp target/shade-workshop/kit.tar web/dist/shade-workshop.kit.tar

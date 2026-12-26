@@ -258,8 +258,12 @@ impl Play {
                 number: 0,
                 ..self.session.place
             }),
+            Button::Carried => self.go(Place {
+                number: Level::first_of(Level::CARRIED),
+                ..self.session.place
+            }),
             Button::Moving => self.go(Place {
-                number: Level::first_moving(),
+                number: Level::first_of(Level::MOVING),
                 ..self.session.place
             }),
             Button::Option(setting, steps) => self.settings.step(setting, steps),
@@ -571,6 +575,13 @@ impl Play {
                     }
                 }
                 prompts.push(named(controls::HOLD, "Let go", None));
+                if game.could_load() {
+                    prompts.push(Prompt {
+                        key: String::new(),
+                        what: "Push it on: it goes up".to_owned(),
+                        at: None,
+                    });
+                }
             }
             (Mode::Room, None) => {
                 if let Some(i) = game.focus() {
@@ -579,11 +590,13 @@ impl Play {
                         Handling::Carry => "Pick up",
                         Handling::Crank => "Take the crank",
                         Handling::Shutter => "Work the shutter",
+                        Handling::Start if thing.prop().boxes.is_empty() => "Give it a push",
                         Handling::Start => "Start the clockwork",
+                        Handling::Push if thing.on.is_some() => "Take it down",
                         _ if thing.swivel => "Hold, to turn it",
                         _ => "Take hold",
                     };
-                    prompts.push(named(controls::HOLD, what, Some(top_of(thing))));
+                    prompts.push(named(controls::HOLD, what, Some(top_of(game.things(), i))));
                 }
                 if game.entry().is_some() {
                     prompts.push(named(controls::CROSS, "Into the wall", None));
@@ -725,26 +738,52 @@ impl Play {
 }
 
 /// What the lamps that move by themselves sound like in this tick, and where: the clockwork ticks
-/// twice a second as long as it runs, a trolley rolls, a pendulum passes its lowest point.
+/// twice a second as long as it runs, a trolley or a cart rolls, a pulley and a turning table click,
+/// a pendulum or a platform passes its lowest point.
 fn rhythm(game: &Game) -> Vec<(&'static str, Vec3)> {
     let mut all = Vec::new();
     for thing in game.things() {
-        let Some(motion) = thing.motion.filter(|motion| motion.running) else {
+        let Some(motion) = thing.motion.filter(|m| m.running && !m.waits) else {
             continue;
         };
-        if motion.clock.is_multiple_of(30) {
+        if motion.clock.is_multiple_of(30) && !thing.prop().boxes.is_empty() {
             all.push(("clock.tick", vec3(thing.at)));
         }
         let at = vec3(motion.place(0.0));
         match motion.gait {
             Gait::Round { period } => {
-                let lowest = matches!(motion.path, Path::Swing { .. })
-                    && (motion.clock + period / 4).is_multiple_of((period / 2).max(1));
-                if lowest {
-                    all.push(("swing", at));
+                let half = (period / 2).max(1);
+                match motion.path {
+                    Path::Swing { pushed, .. } => {
+                        let since = if pushed { 0 } else { period / 4 };
+                        if (motion.clock + since).is_multiple_of(half) {
+                            all.push(("swing", at));
+                        }
+                    }
+                    Path::Wheel { .. } if motion.clock.is_multiple_of(20) => {
+                        all.push(("wheel", at));
+                    }
+                    _ => {}
                 }
             }
-            _ if motion.goes() && motion.clock.is_multiple_of(9) => all.push(("roll", at)),
+            _ if !motion.goes() => {}
+            _ if matches!(motion.path, Path::Wheel { .. }) => {
+                if motion.clock.is_multiple_of(20) {
+                    all.push(("wheel", at));
+                }
+            }
+            _ if thing.kind == "carrier.hoist" => {
+                if motion.clock.is_multiple_of(24) {
+                    all.push(("pulley", at));
+                }
+            }
+            // A cart is heavier than a trolley, and goes over the joints of its track.
+            _ if thing.prop().deck.is_some() => {
+                if motion.clock.is_multiple_of(12) {
+                    all.push(("cart", at));
+                }
+            }
+            _ if motion.clock.is_multiple_of(9) => all.push(("roll", at)),
             _ => {}
         }
     }
@@ -782,6 +821,12 @@ fn lesson(level: u8) -> &'static str {
         6 => "Two shadows, one path.",
         7 => "Moonlight wipes out no lamp's shadow, but it casts its own.",
         8 => "The way may lead out of the wall, and in again.",
+        16 => "Here the thing goes, not the lamp. Step up, wait for its shadow, and ride.",
+        17 => "It turns: now a wall, now a bridge. Cross while the bridge is there.",
+        18 => "What rises or swings takes its shadow along, and you on it.",
+        19 => "You can step out of the wall onto what has come there.",
+        20 => "Push a thing up onto it, and then set it going.",
+        21 => "The lamp goes along, the thing goes up. Its shadow does both.",
         10 => "The lamp goes, and its shadows go the other way. Let one carry you.",
         11 => "As the lamp sinks, the shadow rises, and you with it.",
         12 => "Wind the clockwork, then be in the wall before the lamp sets off.",

@@ -186,7 +186,7 @@ impl Kit {
 /// Whether a piece casts shadows in the room. A lamp's own foot would stand in its light, and so would
 /// the box that moves it: cranked low, the lamp threw that box's shadow about its own post.
 fn casts(name: &str) -> bool {
-    const NOT: [&str; 9] = [
+    const NOT: [&str; 13] = [
         "lamp.",
         "crank",
         "clockwork",
@@ -196,6 +196,10 @@ fn casts(name: &str) -> bool {
         "pendulum.",
         "lantern.",
         "turntable",
+        "beam",
+        "track.",
+        "table.",
+        "cradle.",
     ];
     !NOT.iter().any(|part| name.starts_with(part))
 }
@@ -318,6 +322,40 @@ fn standin(p: &Palette, name: &str) -> Built {
                 let turn = f32::from(i) / 14.0 * std::f32::consts::TAU;
                 let at = v(0.415 * turn.cos(), 0.0, 0.415 * turn.sin());
                 b.turned(p.gypsum, at, &[(0.028, 0.10), (0.028, 0.70)], 8);
+            }
+        }
+        "frieze" => {
+            b.block(
+                p.gypsum,
+                v(-0.55, 0.0, -0.24),
+                v(0.55, 0.12, 0.24),
+                0.01,
+                43,
+            );
+            b.block(
+                p.gypsum,
+                v(-1.08, 0.12, -0.075),
+                v(1.08, 0.98, 0.075),
+                0.01,
+                44,
+            );
+            for (y0, y1) in [(0.12, 0.21), (0.885, 1.0)] {
+                b.block(p.gypsum, v(-1.1, y0, -0.11), v(1.1, y1, 0.11), 0.01, 45);
+            }
+        }
+        "wing" => {
+            b.block(p.gypsum, v(-0.3, 0.0, -0.3), v(0.3, 0.5, 0.3), 0.01, 46);
+            // Its outline, a plate as thick as the simulation has it.
+            let edge = [
+                (-0.25, 0.5),
+                (0.3, 0.5),
+                (1.3, 1.5),
+                (1.2, 1.72),
+                (-0.25, 1.0),
+            ];
+            for i in 1..edge.len() - 1 {
+                let side = |z: f32| [edge[0], edge[i], edge[i + 1]].map(|(x, y)| v(x, y, z));
+                b.of(p.gypsum, true).wedge(side(-0.09), side(0.09));
             }
         }
         "steps" => {
@@ -523,7 +561,11 @@ fn works(b: &mut Bench, name: &str) -> bool {
                 .bar(Vec3::ZERO, Vec3::X, (0.022, 0.022), 10);
         }
         "rail.hanger" | "hoist.guide" | "hoist.cord" => {
-            let thick = if name == "hoist.cord" { 0.006 } else { 0.010 };
+            let thick = match name {
+                "hoist.cord" => 0.006,
+                "rail.hanger" => 0.020,
+                _ => 0.010,
+            };
             b.of(p.iron, true)
                 .bar(Vec3::ZERO, Vec3::Y, (thick, thick), 6);
         }
@@ -573,6 +615,141 @@ fn works(b: &mut Bench, name: &str) -> bool {
             b.block(p.iron, v(-0.07, 0.02, -0.07), v(0.07, 0.2, 0.07), 0.008, 89);
             b.of(p.brass, true)
                 .bar(v(0.0, 0.0, -0.09), v(0.0, 0.0, 0.09), (0.03, 0.03), 12);
+        }
+        "beam" => b.block(p.boards, v(0.0, 0.0, -0.07), v(1.0, 0.18, 0.07), 0.006, 97),
+        "cart" => {
+            b.block(
+                p.timber,
+                v(-0.75, 0.19, -0.55),
+                v(0.75, 0.24, 0.55),
+                0.006,
+                98,
+            );
+            for z in [-0.55, 0.48] {
+                b.block(
+                    p.boards,
+                    v(-0.75, 0.075, z),
+                    v(0.75, 0.19, z + 0.07),
+                    0.006,
+                    99,
+                );
+            }
+            for (x, z) in [(-0.48, -0.36), (0.48, -0.36), (-0.48, 0.36), (0.48, 0.36)] {
+                b.of(p.iron, true).bar(
+                    v(x, 0.095, z - 0.03),
+                    v(x, 0.095, z + 0.03),
+                    (0.094, 0.094),
+                    18,
+                );
+            }
+        }
+        "track.bar" => {
+            for z in [-0.36, 0.36] {
+                b.block(
+                    p.iron,
+                    v(0.0, 0.012, z - 0.02),
+                    v(1.0, 0.04, z + 0.02),
+                    0.002,
+                    100,
+                );
+            }
+        }
+        "track.sleeper" => {
+            b.block(
+                p.boards,
+                v(-0.065, 0.0, -0.5),
+                v(0.065, 0.016, 0.5),
+                0.003,
+                101,
+            );
+        }
+        "track.stop" => {
+            b.block(
+                p.boards,
+                v(-0.16, 0.0, -0.44),
+                v(-0.08, 0.13, 0.44),
+                0.006,
+                102,
+            );
+            b.of(p.brass, true)
+                .bar(v(-0.09, 0.105, 0.0), v(0.0, 0.105, 0.0), (0.05, 0.05), 14);
+        }
+        "cradle" => {
+            b.block(
+                p.timber,
+                v(-0.75, 0.05, -0.55),
+                v(0.75, 0.10, 0.55),
+                0.006,
+                103,
+            );
+            for x in [-0.67, 0.57] {
+                b.block(
+                    p.boards,
+                    v(x, 0.0, -0.55),
+                    v(x + 0.1, 0.05, 0.55),
+                    0.006,
+                    104,
+                );
+            }
+        }
+        "cradle.frame" => {
+            for z in [-0.605, 0.555] {
+                b.block(
+                    p.boards,
+                    v(-0.8, 0.0, z),
+                    v(0.8, 0.15, z + 0.05),
+                    0.006,
+                    105,
+                );
+            }
+            for x in [-0.655, 0.655] {
+                b.of(p.timber, true)
+                    .bar(v(x, 0.03, -0.6), v(x, 0.03, 0.6), (0.042, 0.042), 12);
+            }
+        }
+        "cradle.rope" => b
+            .of(p.oak, true)
+            .bar(Vec3::ZERO, Vec3::Y, (0.014, 0.014), 8),
+        "table" => {
+            b.turned(
+                p.iron,
+                Vec3::ZERO,
+                &[(0.0, 0.0), (0.62, 0.0), (0.62, 0.14), (0.0, 0.14)],
+                40,
+            );
+            b.turned(
+                p.timber,
+                Vec3::ZERO,
+                &[
+                    (0.6, 0.14),
+                    (0.72, 0.15),
+                    (0.72, 0.235),
+                    (0.71, 0.24),
+                    (0.0, 0.24),
+                ],
+                48,
+            );
+            b.block(
+                p.brass,
+                v(-0.03, 0.236, 0.5),
+                v(0.03, 0.244, 0.71),
+                0.002,
+                106,
+            );
+        }
+        "table.base" => {
+            b.turned(
+                p.iron,
+                Vec3::ZERO,
+                &[(0.76, 0.0), (0.76, 0.012), (0.98, 0.012), (0.99, 0.0)],
+                48,
+            );
+            for i in 0..8_u8 {
+                let place = Mat4::from_rotation_y(f32::from(i) * std::f32::consts::FRAC_PI_4)
+                    * Mat4::from_translation(v(0.0, 0.015, 0.89));
+                let half = v(if i == 0 { 0.03 } else { 0.016 }, 0.005, 0.07);
+                b.of(p.brass, false).block(place, half, 0.002, 0.0, 107);
+            }
         }
         "pendulum.rod" => {
             b.of(p.iron, true)
@@ -851,10 +1028,22 @@ mod tests {
         let palette = Palette::new(&mut world);
         for name in shade_sim::props::names() {
             let prop = shade_sim::props::prop(name).unwrap();
-            if prop.casts.is_empty() {
+            // What carries a cast is drawn by the piece that moves.
+            let (name, hulls) = match &prop.deck {
+                Some(deck) => {
+                    let piece = match name {
+                        "carrier.cart" => "cart",
+                        "carrier.table" => "table",
+                        _ => "cradle",
+                    };
+                    (piece, &deck.casts)
+                }
+                None => (name, &prop.casts),
+            };
+            if hulls.is_empty() {
                 continue;
             }
-            let corners = || prop.casts.iter().flatten().map(|&p| crate::stage::vec3(p));
+            let corners = || hulls.iter().flatten().map(|&p| crate::stage::vec3(p));
             let (low, high) =
                 corners().fold((Vec3::MAX, Vec3::MIN), |(l, h), p| (l.min(p), h.max(p)));
             let built = standin(&palette, name);

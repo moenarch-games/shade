@@ -7,6 +7,22 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+/// What a thing that carries others has besides its clockwork, about the point its motion moves.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Deck {
+    pub boxes: Vec<Block>,
+    pub casts: Vec<Vec<P3>>,
+}
+
+impl Deck {
+    /// How high above that point its top is, on which things stand.
+    #[must_use]
+    pub fn top(&self) -> f64 {
+        let tops = self.boxes.iter().map(|block| block.at.y + block.half.y);
+        tops.fold(0.0, f64::max)
+    }
+}
+
 /// How a thing is moved.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -22,7 +38,7 @@ pub enum Handling {
     Crank,
     /// A shutter that opens and closes.
     Shutter,
-    /// A lamp that goes its way by itself once its clockwork is started.
+    /// A lamp, or something that carries a cast, that goes its way by itself once it is started.
     Start,
 }
 
@@ -47,6 +63,9 @@ pub struct Prop {
     /// Whether turning it changes anything.
     #[serde(default)]
     pub turns: bool,
+    /// What moves of it and bears things, if it does.
+    #[serde(default)]
+    pub deck: Option<Deck>,
 }
 
 static PROPS: LazyLock<BTreeMap<String, Prop>> = LazyLock::new(|| {

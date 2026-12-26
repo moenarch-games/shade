@@ -64,10 +64,65 @@ pub struct Thing {
     pub swivel: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fitting: Option<Fitting>,
-    /// What moves of it by itself, or once it is started: a lamp's light so far. `at` is the
-    /// clockwork's place then.
+    /// What moves of it by itself, or once it is started: a lamp's light, or the deck of what
+    /// carries things. `at` is the clockwork's place then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<Motion>,
+    /// The thing it stands on and goes with, by its number: `at` and `turn` are as that one has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<usize>,
+    /// On its way up onto a deck or down from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slide: Option<Slide>,
+}
+
+/// A thing's short way from where it was to where it is put.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Slide {
+    /// Where it comes from, in the same terms as its new place.
+    pub from: P3,
+    /// Ticks still to go.
+    pub left: u8,
+}
+
+/// How many ticks a [`Slide`] takes.
+pub const SLIDE: u8 = 36;
+
+impl Thing {
+    /// A thing that stands on a floor.
+    #[must_use]
+    pub fn new(kind: &str, at: P3) -> Self {
+        Self {
+            kind: kind.to_owned(),
+            at,
+            turn: 0,
+            fixed: false,
+            swivel: false,
+            fitting: None,
+            motion: None,
+            on: None,
+            slide: None,
+        }
+    }
+
+    /// Where it is in its own terms, `late` ticks from now.
+    #[must_use]
+    pub fn foot(&self, late: f64) -> P3 {
+        let Some(slide) = self.slide else {
+            return self.at;
+        };
+        let gone = (1.0 - (f64::from(slide.left) - late) / f64::from(SLIDE)).clamp(0.0, 1.0);
+        let (first, last) = if self.at.y > slide.from.y {
+            // Up first and then across, or across and then down.
+            ((gone * 2.5).min(1.0), ((gone - 0.3) / 0.7).max(0.0))
+        } else {
+            (((gone - 0.6) * 2.5).max(0.0), (gone / 0.7).min(1.0))
+        };
+        let eased = |x: f64| x * x * (3.0 - 2.0 * x);
+        let mut at = slide.from.lerp(self.at, eased(last));
+        at.y = slide.from.y + (self.at.y - slide.from.y) * eased(first);
+        at
+    }
 }
 
 /// What a room asks the player to understand.
@@ -98,6 +153,18 @@ pub enum Idea {
     Rhythm,
     /// A motion the player starts.
     Start,
+    /// A cast that is carried past a light.
+    Travel,
+    /// A cast that turns, and its shadow with it.
+    Whirl,
+    /// A cast that rises and sinks, or swings.
+    Hoist,
+    /// Out of the wall onto something that has moved there.
+    Board,
+    /// A cast the player puts on what carries it.
+    Load,
+    /// Two motions at once.
+    Both,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

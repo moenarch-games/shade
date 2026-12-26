@@ -16,7 +16,7 @@ use render_engine::wgpu;
 use render_engine::world::{
     Appearance, Instance, InstanceId, MaterialId, MeshId, ShadowCasting, TextureId, World,
 };
-use shade_sim::math::{P3, p3};
+use shade_sim::math::P3;
 use shade_sim::room::{Fitting, Room, Side, Thing};
 use shade_sim::shadow::{Source, Wall};
 use shade_sim::{Game, scene};
@@ -181,11 +181,6 @@ pub fn lamps(things: &[Thing], late: f64) -> (Vec<PointLight>, Vec<SpotLight>) {
     (points, spots)
 }
 
-/// The things' turning about the vertical.
-fn turned(step: u8) -> Mat4 {
-    Mat4::from_rotation_y(f32::from(step) * std::f32::consts::FRAC_PI_4)
-}
-
 impl Stage {
     pub fn new(world: &mut World) -> Self {
         Self {
@@ -281,8 +276,8 @@ impl Stage {
         }
         self.door(world, room);
         self.dress(world, room);
-        for thing in game.things() {
-            let shown = self.thing(world, room, thing);
+        for i in 0..game.things().len() {
+            let shown = self.thing(world, room, game.things(), i);
             self.things.push(shown);
         }
         let parts = Figure::default().parts();
@@ -651,8 +646,9 @@ impl Stage {
         });
     }
 
-    fn thing(&mut self, world: &mut World, room: &Room, thing: &Thing) -> Shown {
-        let place = Mat4::from_translation(vec3(thing.at)) * turned(thing.turn);
+    fn thing(&mut self, world: &mut World, room: &Room, things: &[Thing], i: usize) -> Shown {
+        let thing = &things[i];
+        let place = works::matrix(&scene::pose(things, i, 0.0));
         let mut hang = |stage: &mut Self, name: &str, place: Mat4| -> Vec<Drawn> {
             let layers = stage.kit.look(world, name);
             layers
@@ -742,7 +738,8 @@ impl Stage {
                     let top = room.size.y as f32;
                     for (end, at) in [(from, 0.0), (to, long)] {
                         let end = end + up;
-                        bar.bar(end, Vec3::new(end.x, top, end.z), (0.010, 0.010), 6);
+                        bar.bar(end, Vec3::new(end.x, top, end.z), (0.020, 0.020), 8);
+                        layers.extend(hang(self, "beam", works::beam(end.with_y(top))));
                         let high = Vec3::ONE.with_y((top - end.y).max(0.1));
                         pieces.push(("rail.hanger", high, Vec3::X * at));
                     }
@@ -886,8 +883,9 @@ impl Stage {
             }
         }
         let fade = 1.0 + (GHOST - 1.0) * (share * 1.6).clamp(0.0, 1.0);
-        for (thing, shown) in game.things().iter().zip(&mut self.things) {
-            let place = Mat4::from_translation(vec3(thing.at)) * turned(thing.turn);
+        for (i, shown) in self.things.iter_mut().enumerate() {
+            let thing = &game.things()[i];
+            let place = works::matrix(&scene::pose(game.things(), i, -early));
             if thing.motion.is_some() {
                 for (layer, part) in shown.layers.iter_mut().zip(&shown.parts) {
                     layer.set(world, part.place(thing, -early), fade);
@@ -931,7 +929,9 @@ impl Stage {
                 }
             }
         }
-        let runs = |thing: &Thing| thing.motion.is_some_and(|motion| motion.running);
+        let runs = |thing: &Thing| {
+            thing.slide.is_some() || thing.motion.is_some_and(|motion| motion.running)
+        };
         let moving = game.things().iter().any(runs);
         let moment = (game.revision(), if moving { early.to_bits() } else { 0 });
         if self.painted != Some(moment) {
@@ -1067,8 +1067,10 @@ fn floorboards(long: f32, wide: f32, rows: u32) -> Vec<Placed<'static>> {
 }
 
 /// The middle of what one takes hold of, for a mark above it.
-pub fn top_of(thing: &Thing) -> Vec3 {
-    let grip = vec3(thing.grip());
+#[allow(clippy::cast_possible_truncation)]
+pub fn top_of(things: &[Thing], i: usize) -> Vec3 {
+    let thing = &things[i];
+    let grip = vec3(scene::grip(things, i));
     if thing.fitting.is_some() {
         return grip + Vec3::Y * 1.25;
     }
@@ -1079,7 +1081,7 @@ pub fn top_of(thing: &Thing) -> Vec3 {
         .map(|b| b.at.y + b.half.y)
         .fold(0.0, f64::max);
     let bulb = prop.light.map_or(0.0, |at| at.y + 0.1);
-    vec3(thing.at + p3(0.0, high.max(bulb) + 0.22, 0.0))
+    grip + Vec3::Y * (high.max(bulb) + 0.22) as f32
 }
 
 #[cfg(test)]

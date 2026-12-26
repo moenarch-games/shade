@@ -4,6 +4,7 @@
 //! from seeds and [`plan`] solves them by the game's own rules. It draws nothing, reads no clock
 //! and takes no input but [`Input`]s.
 
+pub mod body;
 pub mod bot;
 pub mod convex;
 pub mod forge;

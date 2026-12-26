@@ -71,7 +71,7 @@ jobs:
       # the lines of two do not mix. Survey does it for all of them.
       build_command: >-
         cargo build --release -p shade-sim --example forge --locked &&
-        for level in 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1; do for from in 0 20 40; do echo "$level $from $((from + 20))"; done; done |
+        for level in 22 21 20 19 18 17 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1; do for from in 0 20 40; do echo "$level $from $((from + 20))"; done; done |
         xargs -P "$(nproc)" -L 1 sh -c 'said="$(target/release/examples/forge known "$@")"; code=$?; echo "$said"; exit "$code"' forge
       artifact_paths: ""
 
@@ -112,6 +112,8 @@ jobs:
         run: node scripts/check-web.mjs target/web-check
       - name: Play a room whose lamp moves
         run: node scripts/check-web.mjs target/web-check/moving --room 17
+      - name: Play a room in which a cast moves
+        run: node scripts/check-web.mjs target/web-check/carried --room 29
       - name: Upload the pictures
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

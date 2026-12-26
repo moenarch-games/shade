@@ -26,6 +26,9 @@ What works today is described in the [README](../../README.md).
 - **D7** (owner, 2026-12-24): "start the moving lights milestone for Shade". From this milestone on, lights
   move while the player is in the wall; this supersedes D4. How they move, and what that does to the player,
   is open: Q5 and Q15 onwards.
+- **D1.i14** (owner, 2026-12-26): "start the moving things milestone for Shade". From this milestone on,
+  things move as lights do; this answers Q19 with yes and nothing more. How they move is open: Q1.i14
+  onwards.
 
 ## Questions
 
@@ -103,3 +106,33 @@ What works today is described in the [README](../../README.md).
   that a machine has found and proven beforehand, in an order of its own, and none comes twice before all of
   its level came. To find a good room takes the machine seconds to minutes, to make a known one a fraction of
   a second, so nobody waits. Recommended to keep and let the store grow.
+- **Q1.i14** Which kinds of moving thing are there? Interim: a cart on a track, along the wall (the shadow
+  goes the same way, only farther) or towards the lamp (it grows); a turning table (it changes its shape:
+  a slab of frieze is a bridge broadside and a post end on); a platform on four ropes that rises and sinks,
+  and one that swings. Each shows what it does: buffers at the ends of the track, a ring of marks about the
+  table, the ropes and the timber they hang from. Lamps and things may move at once. Recommended to keep
+  these, and to add no other kind until rooms are made by hand and one of them asks for it.
+- **Q2.i14** What does a moving thing do when something is in its way? Interim: it stops, its clockwork with
+  it, and goes on as soon as the way is free. It pushes nobody and nothing, and takes nobody into a wall.
+  Recommended to keep: a thing that shoves would make the room dangerous, and standing in a cart's way on
+  purpose is a move the player can discover.
+- **Q3.i14** Does it carry the player in the room? Interim: yes. Whoever steps onto a cart, a table or a cast
+  on it goes along and turns with it, and a jump keeps its speed. One can step out of the wall onto a thing
+  that moves. Recommended to keep: it is the same rule as on the wall, where a shadow carries.
+- **Q4.i14** What happens to a thing set down on something that moves? Interim: it goes with it. Small things
+  can be put there or taken away at any time. A large cast goes up by itself when it is pushed against a deck
+  that is at rest and empty, and stands in its middle, turned as it was held; taking hold of it there brings
+  it down on the far side. On something that is moving it cannot be had. Recommended to keep; to choose the
+  spot on the deck as well would be more freedom than any room uses so far.
+- **Q5.i14** What goes by itself, and what does the player start? Interim: as with lamps (Q16): the first
+  rooms of an idea go to and fro for ever; from level 20 on the player loads the thing and winds its
+  clockwork. A platform that swings has no clockwork: one gives it a push, and it goes on. Recommended to
+  keep. Rolling a cart by hand to choose where it starts is not in yet; recommended for handmade rooms.
+- **Q6.i14** In which order do the new ideas come? Interim: after the first twenty-eight rooms, two of each: a
+  cart carries a cast past the lamp, a cast turns, a platform lifts or swings, one steps out onto what has
+  moved, the player loads and starts it, lamp and thing move at once, and then everything mixed. The menu
+  leads to the first of them as well as to the first moving lamp. This continues Q12. Recommended to let the
+  owner play rooms 29 to 42 and say what drags; if it is long, to drop the second room of each pair.
+- **Q7.i14** How many rooms does a level need in the store? Interim: at least a hundred, as before (Q20), so
+  that nobody who plays a seed for hours meets one twice. Recommended to keep for generated rooms; a handmade
+  room counts for itself.

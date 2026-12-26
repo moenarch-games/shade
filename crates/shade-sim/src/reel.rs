@@ -3,7 +3,8 @@
 //! columns are made of every look. A figure is then a place *and a moment*: it stands and is
 //! carried, walks, jumps and falls from look to look, always on along the time.
 
-use crate::game::{CROSSING, DROP, FALL, LIFT, REACH, RUN};
+use crate::body::Placed;
+use crate::game::{BODY, CROSSING, DROP, FALL, LIFT, REACH, RUN};
 use crate::math::{P2, P3, p2, p3};
 use crate::plan::{COLUMN, Columns, Place, SURE, Skill, Surface, UTMOST, is_free, surfaces};
 use crate::room::{Room, Thing};
@@ -27,6 +28,9 @@ const STEEP: f64 = 1.1 * COLUMN;
 /// The wall at one moment.
 struct Look {
     lights: Vec<Light>,
+    /// What throws the shadows, and the things as they are: shared by all looks if only light moves.
+    pieces: Arc<Vec<Vec<P3>>>,
+    things: Arc<Vec<Thing>>,
     shadows: Shadows,
     columns: Columns,
 }
@@ -35,7 +39,9 @@ struct Look {
 pub struct Reel {
     wall: Wall,
     skill: Skill,
-    pieces: Vec<Vec<P3>>,
+    room: Arc<Room>,
+    /// Whether things go, and not only light.
+    goes: bool,
     looks: Vec<Look>,
     /// The things at the moment of the next look.
     things: Vec<Thing>,
@@ -182,12 +188,13 @@ fn is_firm(columns: &Columns, column: usize, v: f64) -> bool {
 }
 
 impl Reel {
-    fn new(room: &Room, wall: &Wall, things: &[Thing], skill: Skill) -> Self {
+    fn new(room: &Arc<Room>, wall: &Wall, things: &[Thing], skill: Skill) -> Self {
         let (length, again) = span(things);
         Self {
             wall: *wall,
             skill,
-            pieces: scene::pieces(room, things),
+            room: Arc::clone(room),
+            goes: scene::bodies_move(things),
             looks: Vec::new(),
             things: things.to_vec(),
             length,
@@ -199,18 +206,29 @@ impl Reel {
     fn develop(&mut self, look: usize) {
         while self.looks.len() < self.length.min(look + 1) {
             let (_, lights) = scene::lights(&self.things);
-            let shadows = match self.looks.last() {
-                None => Shadows::new(&self.wall, &lights, &self.pieces),
+            let last = self.looks.last();
+            let (pieces, things) = match last {
+                Some(last) if !self.goes => (Arc::clone(&last.pieces), Arc::clone(&last.things)),
+                _ => (
+                    Arc::new(scene::pieces(&self.room, &self.things)),
+                    Arc::new(self.things.clone()),
+                ),
+            };
+            let shadows = match last {
+                None => Shadows::new(&self.wall, &lights, &pieces),
                 Some(last) => {
                     let mut shadows = last.shadows.clone();
                     let moved = |i: usize| lights[i] != last.lights[i];
-                    shadows.recast(&self.wall, &lights, &self.pieces, moved);
+                    let shifted = |i: usize| self.goes && pieces[i] != last.pieces[i];
+                    shadows.recast(&self.wall, &lights, &pieces, moved, shifted);
                     shadows
                 }
             };
             let columns = Columns::new(&self.wall, &shadows, self.skill);
             self.looks.push(Look {
                 lights,
+                pieces,
+                things,
                 shadows,
                 columns,
             });
@@ -232,13 +250,16 @@ impl Reel {
     }
 
     fn spot(&self, look: &Look, at: P2) -> Option<Spot> {
-        let (lights, pieces) = (&look.lights, &self.pieces);
+        let (lights, pieces) = (&look.lights, &look.pieces);
         ground::under(&self.wall, &look.shadows, lights, pieces, at, SINK)
     }
 
     /// How far a spot goes between two looks.
     fn travel(&self, spot: Option<Spot>, from: usize, to: usize) -> P2 {
-        let at = |look: usize| spot?.at(&self.wall, &self.look(look)?.lights, &self.pieces);
+        let at = |look: usize| {
+            let look = self.look(look)?;
+            spot?.at(&self.wall, &look.lights, &look.pieces)
+        };
         match (at(from), at(to)) {
             (Some(a), Some(b)) => b - a,
             _ => P2::default(),
@@ -487,8 +508,10 @@ fn onward(reel: &Reel, from: &Stance, leaps: bool, mut found: impl FnMut(Move, S
 
 /// The surfaces the player could get to while the things do what they do, at the utmost.
 #[must_use]
-pub fn reachable(room: &Room, walls: &[Wall], things: &[Thing], start: P3) -> Vec<Surface> {
+pub fn reachable(room: &Arc<Room>, walls: &[Wall], things: &[Thing], start: P3) -> Vec<Surface> {
     let all = surfaces(room, Some(things));
+    // The tops of what goes are elsewhere at every look.
+    let goes = scene::bodies_move(things);
     let mut seen: Vec<bool> = all.iter().map(|s| s.holds(start)).collect();
     let mut reels: Vec<(Reel, Search, usize)> = walls
         .iter()
@@ -498,11 +521,28 @@ pub fn reachable(room: &Room, walls: &[Wall], things: &[Thing], start: P3) -> Ve
             (reel, Search::new(), 0)
         })
         .collect();
+    let tops: Vec<Vec<Surface>> = match reels.first() {
+        Some((reel, ..)) if goes => reel
+            .looks
+            .iter()
+            .map(|look| surfaces(room, Some(&look.things)))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let leads = |i: usize, j: usize| {
+        let now = |all: &Vec<Surface>| all[i].leads_to(&all[j]);
+        if goes {
+            tops.iter().step_by(3).any(now)
+        } else {
+            now(&all)
+        }
+    };
+    let at = |look: usize| tops.get(look).unwrap_or(&all);
     let mut entered = vec![false; all.len()];
     loop {
         for i in 0..all.len() {
             for j in 0..all.len() {
-                if seen[i] && !seen[j] && all[i].leads_to(&all[j]) {
+                if seen[i] && !seen[j] && leads(i, j) {
                     seen[j] = true;
                 }
             }
@@ -513,17 +553,18 @@ pub fn reachable(room: &Room, walls: &[Wall], things: &[Thing], start: P3) -> Ve
         }
         for (reel, search, next) in &mut reels {
             for &i in &fresh {
-                let Some((from, to)) = all[i].along(&reel.wall, REACH) else {
-                    continue;
-                };
                 for look in (0..reel.looks.len()).step_by(2) {
+                    let top = at(look)[i];
+                    let Some((from, to)) = top.along(&reel.wall, REACH) else {
+                        continue;
+                    };
                     let columns = &reel.looks[look].columns;
                     for column in 0..columns.gaps.len() {
                         let u = columns.u(column);
                         if !(from..=to).contains(&u) {
                             continue;
                         }
-                        let Some(place) = columns.entry(p2(u, all[i].to.y)) else {
+                        let Some(place) = columns.entry(p2(u, top.to.y)) else {
                             continue;
                         };
                         let at = columns.at(place);
@@ -551,7 +592,7 @@ pub fn reachable(room: &Room, walls: &[Wall], things: &[Thing], start: P3) -> Ve
                 if columns.is_lost(from.place) {
                     continue;
                 }
-                if let Some(i) = columns.exit(from.place, &all) {
+                if let Some(i) = columns.exit(from.place, at(from.look)) {
                     seen[i] = true;
                 }
                 let leaps = (from.place.0 + from.look).is_multiple_of(2);
@@ -656,7 +697,7 @@ impl Hunt {
             me,
             from,
             onto,
-            surfaces: surfaces(room, None),
+            surfaces: surfaces(room, (onto >= room.solids.len()).then_some(things)),
             walls,
             here: None,
             best: None,
@@ -672,8 +713,7 @@ impl Hunt {
             self.here = self.begin(number, &wall);
             return None;
         };
-        let (room, things, all) = (&self.room, &self.things, &self.surfaces);
-        match here.work(room, things, self.onto, all) {
+        match here.work(&self.room, self.onto, &self.surfaces) {
             Ok(false) => {}
             Ok(true) => self.here = None,
             Err(found) => {
@@ -693,14 +733,22 @@ impl Hunt {
         reel.develop(0);
         let columns = &reel.looks[0].columns;
         // Every third column will do: in the wall one walks quickly.
+        // Where nothing comes by while one waits.
+        let swept: Vec<_> = (0..self.things.len())
+            .filter(|&i| reel.goes && self.things[i].motion.is_some_and(|m| m.running))
+            .flat_map(|i| scene::sweep(&self.things, i))
+            .collect();
         let stands: Vec<(P3, usize)> = (0..columns.gaps.len())
             .step_by(3)
             .filter_map(|i| {
                 let u = columns.u(i);
                 let stand = wall.point(p2(u, floor.to.y), 0.45);
                 let fits = u >= low + 0.35 && u <= high - 0.35;
-                (fits && is_free(&self.room, &self.things, stand, 0.32, None))
-                    .then(|| (stand, walking(self.me, stand)))
+                let passed = |part: &Placed| part.touches(stand, 0.32, BODY.1);
+                (fits
+                    && is_free(&self.room, &self.things, stand, 0.32, None)
+                    && !swept.iter().any(passed))
+                .then(|| (stand, walking(self.me, stand)))
             })
             .collect();
         let first = stands.iter().map(|&(_, at)| at).min()?;
@@ -780,13 +828,7 @@ impl Wallwork {
     }
 
     /// Goes on by one look. True when there is no way, an error with the way if there is one.
-    fn work(
-        &mut self,
-        room: &Room,
-        things: &[Thing],
-        onto: usize,
-        all: &[Surface],
-    ) -> Result<bool, Box<Passage>> {
+    fn work(&mut self, room: &Room, onto: usize, all: &[Surface]) -> Result<bool, Box<Passage>> {
         /// Looks ahead a leap may need.
         const AHEAD: usize = 28;
         /// Figures followed at a time: whoever plays meanwhile must not feel it.
@@ -814,7 +856,7 @@ impl Wallwork {
             if shown.columns.is_lost(stance.place) {
                 continue;
             }
-            if leaves(room, &self.reel, things, &stance, onto, all) {
+            if leaves(room, &self.reel, &stance, onto, all) {
                 let stands = (self.number, &self.stands[..]);
                 return Err(Box::new(tell(&self.reel, &self.search, node, stands)));
             }
@@ -873,23 +915,20 @@ fn forgives(reel: &Reel, from: &Stance, how: Move, to: &Stance) -> bool {
 }
 
 /// Whether one can step out here onto `onto`, now and for a moment longer.
-fn leaves(
-    room: &Room,
-    reel: &Reel,
-    things: &[Thing],
-    stance: &Stance,
-    onto: usize,
-    all: &[Surface],
-) -> bool {
+fn leaves(room: &Room, reel: &Reel, stance: &Stance, onto: usize, all: &[Surface]) -> bool {
     let mut stance = *stance;
     for _ in 0..3 {
         let Some(shown) = reel.look(stance.look) else {
             return false;
         };
+        // What goes takes its top along.
+        let fresh = onto >= room.solids.len() && reel.goes;
+        let now = fresh.then(|| surfaces(room, Some(&shown.things)));
+        let all = now.as_deref().unwrap_or(all);
         let out = reel.wall.point(p2(stance.at.u, all[onto].to.y), 0.42);
         let good = stance.at.v - all[onto].to.y < DROP
             && shown.columns.exit(stance.place, all) == Some(onto)
-            && is_free(room, things, out, 0.3, None);
+            && is_free(room, &shown.things, out, 0.3, None);
         if !good {
             return false;
         }
@@ -924,7 +963,7 @@ fn tell(
         at: stance.at,
         spot: stance.spot.and_then(|spot| {
             let look = reel.look(stance.look)?;
-            Some((spot, spot.at(&reel.wall, &look.lights, &reel.pieces)?))
+            Some((spot, spot.at(&reel.wall, &look.lights, &look.pieces)?))
         }),
     };
     let mut legs: Vec<Leg> = Vec::new();

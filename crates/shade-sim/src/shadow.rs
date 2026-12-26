@@ -195,38 +195,59 @@ impl Shadows {
     #[must_use]
     pub fn new(wall: &Wall, lights: &[Light], pieces: &[Vec<P3>]) -> Self {
         let mut this = Self::default();
-        this.recast(wall, lights, pieces, |_| true);
+        this.recast(wall, lights, pieces, |_| true, |_| true);
         this
     }
 
-    /// Casts anew what the lights that `moved` throw; the others' shadows stay as they are.
+    /// Casts anew what the lights that `moved` throw, and what all throw of the pieces that
+    /// `shifted`; the other shadows stay as they are.
     pub fn recast(
         &mut self,
         wall: &Wall,
         lights: &[Light],
         pieces: &[Vec<P3>],
         moved: impl Fn(usize) -> bool,
+        shifted: impl Fn(usize) -> bool,
     ) {
+        let throw = |light: &Light, reach: &Convex, i: usize| {
+            Some((i, light.cast(wall, &pieces[i])?.and(reach)?))
+        };
         let mut before = std::mem::take(&mut self.casts).into_iter().peekable();
+        let mut dawns = false;
         for (index, light) in lights.iter().enumerate() {
             let cast = before.next_if(|cast| cast.light == index);
             if !moved(index) {
-                self.casts.extend(cast);
+                let Some(mut cast) = cast else { continue };
+                if let Some(reach) = &cast.reach {
+                    let mut kept = std::mem::take(&mut cast.shadows).into_iter().peekable();
+                    for i in 0..pieces.len() {
+                        let was = kept.next_if(|(piece, _)| *piece == i);
+                        let now = if shifted(i) {
+                            throw(light, reach, i)
+                        } else {
+                            was
+                        };
+                        cast.shadows.extend(now);
+                    }
+                }
+                self.casts.push(cast);
                 continue;
             }
+            dawns = true;
             let Some(reach) = light.reach(wall) else {
                 continue;
             };
-            let shadows = pieces
-                .iter()
-                .enumerate()
-                .filter_map(|(i, piece)| Some((i, light.cast(wall, piece)?.and(&reach)?)))
+            let shadows = (0..pieces.len())
+                .filter_map(|i| throw(light, &reach, i))
                 .collect();
             self.casts.push(Cast {
                 light: index,
                 reach: Some(reach),
                 shadows,
             });
+        }
+        if !dawns && !lights.is_empty() {
+            return;
         }
         self.dark = vec![wall.whole()];
         for reach in self.casts.iter().filter_map(|cast| cast.reach.as_ref()) {

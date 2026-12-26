@@ -77,7 +77,10 @@ fn a_shadow_carries_who_stands_on_it_as_far_as_it_goes() {
         ),
     );
     step_in(&mut game);
-    let (from, lamp) = (game.on_wall(), game.things()[1].light().unwrap());
+    let (from, lamp) = (
+        game.on_wall(),
+        shade_sim::scene::lights(game.things()).1.remove(0),
+    );
     let lamp_x = |game: &Game| match game.lights()[0].source {
         shade_sim::shadow::Source::Point(at) => at.x,
         shade_sim::shadow::Source::Far(_) => 0.0,

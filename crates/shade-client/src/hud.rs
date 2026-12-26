@@ -19,6 +19,7 @@ pub enum Button {
     First,
     /// The first room whose lights move.
     Moving,
+    Carried,
     /// Walk a setting down or up.
     Option(Setting, i64),
     /// Press a key for the action of this number.
@@ -353,6 +354,15 @@ impl Hud {
             pointer,
             Button::Moving,
         );
+        let things = moving - Vec2::X * (button.x + 10.0 * s);
+        self.push(
+            "Moving things",
+            things,
+            button,
+            false,
+            pointer,
+            Button::Carried,
+        );
         let mut y = at.y + 84.0 * s;
         for setting in Setting::ALL {
             self.text(setting.title(), Vec2::new(left, y), 16.0, INK, Side::Left);
@@ -450,7 +460,12 @@ mod tests {
                 .iter()
                 .flat_map(|&s| [Button::Option(s, 1), Button::Option(s, -1)])
                 .chain((0..controls::CATALOG.len()).map(Button::Bind))
-                .chain([Button::First, Button::DefaultKeys]);
+                .chain([
+                    Button::First,
+                    Button::Moving,
+                    Button::Carried,
+                    Button::DefaultKeys,
+                ]);
             for button in wanted {
                 let region = hud.regions.iter().find(|r| r.button == button).unwrap();
                 let middle = (region.from + region.to) / 2.0;

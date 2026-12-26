@@ -214,6 +214,19 @@ fn spread(mut values: Vec<f64>) -> String {
     )
 }
 
+/// What moves in a room, and what stands on it when it is solved.
+fn moving(forged: &Forged) -> String {
+    let mut game = Game::new(forged.room.clone());
+    for &input in &forged.tape {
+        game.tick(input);
+    }
+    let kinds = game.things().iter().filter_map(|thing| {
+        let of = thing.on.map(|_| "with ").or(thing.motion.map(|_| ""))?;
+        Some(format!("{of}{}", thing.kind))
+    });
+    kinds.collect::<Vec<_>>().join(", ")
+}
+
 /// What becomes of a seed's candidates, and what the time goes into.
 fn candidates(level: u8, seed: u64, seconds: u64) {
     let mut forge = Forge::new(seed, Level(level));
@@ -234,11 +247,12 @@ fn candidates(level: u8, seed: u64, seconds: u64) {
         if let Some(forged) = forged {
             made += 1;
             println!(
-                "attempt {} draw {}: {:.1} s, {:?}",
+                "attempt {} draw {}: {:.1} s, {:?}, {}",
                 forged.attempt,
                 forged.draw,
                 forged.tape.len() as f64 / 60.0,
-                forged.room.ideas
+                forged.room.ideas,
+                moving(&forged)
             );
             let rejected = forge.rejected();
             forge = Forge::from_attempt(seed, Level(level), forged.attempt + 1);

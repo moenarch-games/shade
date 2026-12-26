@@ -69,11 +69,18 @@ levels! {
     waited_for: 13,
     chosen_and_started: 14,
     everything_that_moves: 15,
+    a_cart: 16,
+    a_turning_table: 17,
+    a_platform: 18,
+    out_onto_what_has_moved: 19,
+    loaded_and_started: 20,
+    two_motions: 21,
+    every_motion: 22,
 }
 
 #[test]
 fn the_first_rooms_teach_one_thing_after_the_other() {
-    let levels: Vec<u8> = (0..28).map(|room| Level::of_room(room).0).collect();
+    let levels: Vec<u8> = (0..42).map(|room| Level::of_room(room).0).collect();
     let mut seen = 0;
     for level in levels {
         // Level 9 is no lesson: it mixes the first eight.

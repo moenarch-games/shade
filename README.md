@@ -40,8 +40,18 @@ When the lamps move:
 | ![The figure stands on the low shadow of the arch, far below the ledge](docs/pictures/rise-1.jpg) | ![The lamp has sunk, the shadow has risen, and the figure jumps for the ledge](docs/pictures/rise-2.jpg) |
 | The lamp sinks, the shadow of the arch rises … | … until a jump reaches the ledge by the door. |
 
-All played by the game's own "Show me the way": rooms 17 and 21 of seed 1 below, a room of an earlier
-version above.
+When the things move:
+
+| | |
+| --- | --- |
+| ![A slab of frieze rides on a cart between a lantern and the wall, its shadow large behind it](docs/pictures/cart.jpg) | ![The figure steps out of the wall onto a crate that a platform has lifted](docs/pictures/board.jpg) |
+| The lamp stands still; the cart rolls a slab past it. | A platform brings a crate up: step out of the wall onto it. |
+| ![In the wall, the figure stands on the shadow of the slab](docs/pictures/carried-1.jpg) | ![Later the same shadow has carried it far along the wall, near the ledge](docs/pictures/carried-2.jpg) |
+| Step onto the slab's shadow … | … and the cart carries you to the ledge. |
+| ![A slab on a turning table stands nearly end on, its shadow a narrow post](docs/pictures/table-1.jpg) | ![The same slab turned broadside: its shadow is a long ramp that ends below the ledge, where the figure now stands](docs/pictures/table-2.jpg) |
+| End on, its shadow is a post … | … and turned, a ramp to the ledge. |
+
+All played by the game's own "Show me the way", in rooms 6, 17, 21, 29, 31 and 35 of seed 1.
 
 ## How to play
 

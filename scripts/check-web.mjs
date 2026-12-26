@@ -1,7 +1,7 @@
 // Opens the built page (or --url) in headless Chromium at the first room of --seed, steps into the
 // wall and out of it with the keyboard, has the room solved, goes on to the next one and to another
 // seed's, and saves pictures. With --room it only has that room solved, by "Show me the way", and goes on
-// to the next: for the rooms whose lamps move.
+// to the next: for the rooms in which something moves.
 //
 //   scripts/build-web.sh && node scripts/check-web.mjs OUT [--url URL] [--renderer webgl2] [--seed 1] [--room 1]
 //
@@ -124,11 +124,18 @@ try {
   await press('Action("room.show")');
   const shown = await until("the solution", (s) => s.shown && s.ticks > 5);
   if (room !== 1) {
-    await until("the wall", (s) => s.mode === "wall", 300);
-    await picture("way-1");
-    await until("being on the way", (s) => s.ticks > shown.ticks && s.mode === "wall" && s.grounded, 60);
-    await page.waitForTimeout(4000);
-    await picture("way-2");
+    // A picture at every step into the wall and out of it, and one of the way in between.
+    let mode = "room";
+    for (let i = 1; ; i++) {
+      const now = await until("the next step of the way", (s) => s.solved || s.mode !== mode, 600);
+      if (now.solved) break;
+      mode = now.mode;
+      await picture(`way-${i}-${mode}`);
+      if (mode === "wall") {
+        await page.waitForTimeout(4000);
+        await picture(`way-${i}-on`);
+      }
+    }
   }
   const solved = await until("getting out", (s) => s.solved, 600);
   const speed = (solved.ticks - shown.ticks) / 60 / ((Date.now() - clock) / 1000);

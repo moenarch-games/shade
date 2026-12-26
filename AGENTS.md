@@ -40,5 +40,6 @@ CI (`Validate`) runs these on every pull request. Run one here only to reproduce
 Tools for looking at a result, started with `heavy` here:
 
 - `cargo run --release -p shade-sim --example forge -- rooms LEVEL FROM TO` after a change to rules, props or the forge: what was thrown away and why, how long solutions are, how long forging takes, and whether every solution replays. `show LEVEL SEED` prints one room and its solution.
-- `gh workflow run survey.yml` makes every room of the store again on GitHub, natively and some as `wasm32`. With `-f hunt=1500 -f levels='[10,11]'` it looks for new rooms instead: the artifacts' lines, one line a level, are the new `rooms.txt`.
+- `gh workflow run survey.yml` makes every room of the store again on GitHub, natively and some as `wasm32`. With `-f hunt=1500 -f levels='[10,11]'` it looks for new rooms instead: the artifacts' lines, one line a level, are the new `rooms.txt` (300 a level are kept).
+  With `-f play='[29,31]'` it has those rooms of seed 1 solved on the live page and leaves pictures.
 - `cargo run --release -p shade-client -- --room 3 --way --frames 400 --every 50 --screenshot shot.png` plays the forge's solution offscreen and writes pictures; without a GPU set `WGPU_FORCE_FALLBACK_ADAPTER=1`. Look at them after a change to the client.

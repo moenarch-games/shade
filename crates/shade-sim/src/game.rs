@@ -1356,8 +1356,10 @@ impl Game {
             let rests = self.things[j].motion.is_some_and(|motion| !motion.running);
             let empty = self.things.iter().all(|other| other.on != Some(j));
             let deck = scene::placed(&self.things, j, 0.0).1;
+            let borne = self.things[j].prop().deck.as_ref();
             rests
                 && empty
+                && borne.is_some_and(|deck| scene::bears(deck, &thing))
                 && deck.iter().any(|part| {
                     let rise = part.at.y + part.half.y - at.y;
                     (0.0..HEAVE).contains(&rise) && me.iter().any(|block| part.meets(block, 0.0))

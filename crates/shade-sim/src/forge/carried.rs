@@ -413,10 +413,10 @@ impl Carrier {
             // Only a crate is too high to climb from the deck and wide enough to come out on.
             Self::Ferry | Self::Lift => &["crate"],
             // What is thin one way and wide the other.
-            Self::Table => &["frieze", "wing", "arch", "frieze", "steps", "hand"],
+            Self::Table => &["frieze", "wing", "steps", "hand"],
             Self::Along => &["crate", "steps", "hand", "drum", "wing", "frieze"],
-            Self::Hoist => &["crate", "drum", "steps", "arch", "hand", "frieze"],
-            _ => &["crate", "steps", "arch", "hand", "frieze", "wing", "drum"],
+            Self::Hoist => &["crate", "drum", "steps", "hand", "frieze", "wing"],
+            _ => &["crate", "steps", "hand", "frieze", "wing", "drum"],
         }
     }
 

@@ -16,7 +16,7 @@ use render_engine::wgpu;
 use render_engine::world::{
     Appearance, Instance, InstanceId, MaterialId, MeshId, ShadowCasting, TextureId, World,
 };
-use shade_sim::math::{P3, p3};
+use shade_sim::math::P3;
 use shade_sim::room::{Fitting, Room, Side, Thing};
 use shade_sim::shadow::{Source, Wall};
 use shade_sim::{Game, scene};

@@ -819,7 +819,9 @@ impl Watch {
         if thing.prop().turns {
             thing.turn = dice.pick(&[0, 2, 4, 6]);
         }
-        Some(things)
+        let thing = thing.clone();
+        let deck = things[on].prop().deck.as_ref()?;
+        scene::bears(deck, &thing).then_some(things)
     }
 
     /// Where the player is when everything is arranged and started.

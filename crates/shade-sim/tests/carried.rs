@@ -391,3 +391,21 @@ fn the_pictures_between_two_ticks_are_the_same_projection() {
     let anew = scene::shadows(game.room(), game.walls(), game.things());
     assert!(near(&anew[0], &game.shadows()[0]));
 }
+
+#[test]
+fn only_what_stands_on_it_with_all_its_feet_goes_up() {
+    let cart = carrier(
+        "cart",
+        &track([5.0, 0.0, 2.0], [8.0, 0.0, 2.0]),
+        ONCE,
+        false,
+    );
+    for (kind, goes) in [("arch", false), ("steps", true), ("frieze", true)] {
+        let cast = format!(r#"{{"kind":"{kind}","at":[5,0,3.4]}}"#);
+        let mut game = room([5.0, 0.0, 4.3], &[&cast, &cart, LAMP]);
+        go(&mut game, 0, -100, 30);
+        assert_eq!(game.tick(press("hold")), [Event::TookHold(0)], "{kind}");
+        go(&mut game, 0, -100, 90);
+        assert_eq!(game.things()[0].on.is_some(), goes, "{kind}");
+    }
+}

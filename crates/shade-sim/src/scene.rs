@@ -152,6 +152,23 @@ pub fn lights(things: &[Thing]) -> (Vec<usize>, Vec<Light>) {
     lights_at(things, 0.0)
 }
 
+/// Whether all the feet of a cast would stand on this deck, the cast in its middle: an arch steps
+/// over a cart.
+#[must_use]
+pub fn bears(deck: &Deck, cast: &Thing) -> bool {
+    let pose = Pose::new(P3::default(), cast.turn);
+    let feet = cast.prop().boxes.iter();
+    let mut feet = feet.filter(|foot| foot.at.y - foot.half.y < 0.05);
+    feet.all(|foot| {
+        let at = pose.place(foot.at);
+        let on = |block: &Block| {
+            let (x, z) = (at.x - block.at.x, at.z - block.at.z);
+            x.abs() < block.half.x && z.abs() < block.half.z
+        };
+        deck.boxes.iter().any(on)
+    })
+}
+
 /// The lights as they will be `late` ticks from now.
 #[must_use]
 pub fn lights_at(things: &[Thing], late: f64) -> (Vec<usize>, Vec<Light>) {

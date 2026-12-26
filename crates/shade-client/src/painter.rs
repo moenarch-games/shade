@@ -491,41 +491,99 @@ mod tests {
             r#"{"line":{"from":[7,1.6,5],"to":[1,1.6,5]}}"#,
             r#"{"line":{"from":[2,3.4,5],"to":[2,0.9,5]}}"#,
         ] {
-            let room = shade_sim::Room::from_json(&format!(
-                r#"{{"size":[10,5,7],"plaster":["back"],"bottom":0,
-                "solids":[{{"look":"floor","from":[0,-1,0],"to":[10,0,7]}}],
-                "things":[{{"kind":"crate","at":[4.2,0,2]}},
+            stays_what_is_solid(&format!(
+                r#"{{"kind":"crate","at":[4.2,0,2]}},
                   {{"kind":"lamp.trolley","at":[2,0,6],"motion":{{"path":{path},
-                  "gait":{{"shuttle":{{"travel":120,"rest":20}}}},"running":true}}}}],
-                "start":[2,0,3],"goal":[[9,0,0],[10,1,1]],"door":"right","ideas":[]}}"#
-            ))
-            .unwrap();
-            let mut game = Game::new(std::sync::Arc::new(room));
-            let wall = game.walls()[0];
-            let mut canvas = Canvas::new(&wall, &[1.0], 1);
-            let (mut before, mut moved, mut dark) = (game.shadows()[0].clone(), 0, 0);
-            for tick in 1..=200 {
-                game.tick(shade_sim::game::Input::default());
-                let now = game.shadows()[0].clone();
-                assert!(
-                    close(&game.shadows_before(1.0)[0], &before),
-                    "tick {tick}: a tick back is not the tick before"
-                );
-                moved += i32::from(now != before);
-                if tick % 20 == 0 {
-                    for early in [0.7, 0.3, 0.0] {
-                        let shown = &game.shadows_before(early)[0];
-                        assert!(early > 0.0 || close(shown, &now));
-                        let shines = crate::stage::shines(game.things(), -early);
-                        let seen = agrees(&mut canvas, &wall, shown, &shines, 7);
-                        assert!(seen[0] > 200, "{seen:?}");
-                        dark += seen[1];
-                    }
-                }
-                before = now;
-            }
-            assert!(moved > 100 && dark > 300, "{moved} {dark}");
+                  "gait":{{"shuttle":{{"travel":120,"rest":20}}}},"running":true}}}}"#
+            ));
         }
+    }
+
+    /// The same for a cast on something that travels, that turns, or that swings, and while the lamp
+    /// moves as well: its outline is another one at every moment.
+    #[test]
+    fn what_is_drawn_dark_stays_what_is_solid_while_a_cast_moves() {
+        let still = r#"{"kind":"lamp.stand","at":[5,0,5]}"#;
+        let trolley = r#"{"kind":"lamp.trolley","at":[1,0,6],"motion":{
+            "path":{"line":{"from":[7,1.6,5],"to":[3,1.6,5]}},
+            "gait":{"shuttle":{"travel":120,"rest":20}},"running":true}}"#;
+        let shuttle = r#"{"shuttle":{"travel":120,"rest":20}}"#;
+        let round = r#"{"round":{"period":240}}"#;
+        for (kind, path, gait, cast, top, lamp) in [
+            (
+                "cart",
+                r#"{"line":{"from":[3,0,2],"to":[6.5,0,2]}}"#,
+                shuttle,
+                "steps",
+                0.24,
+                still,
+            ),
+            (
+                "table",
+                r#"{"wheel":{"at":[4.5,0,2],"from":0,"by":6.283185307179586}}"#,
+                round,
+                "wing",
+                0.24,
+                still,
+            ),
+            (
+                "swing",
+                r#"{"swing":{"pivot":[4.5,4.67,2],"length":4.42,"reach":0.35,"along":[1,0,0],"pushed":true}}"#,
+                round,
+                "hand",
+                0.1,
+                still,
+            ),
+            (
+                "table",
+                r#"{"wheel":{"at":[4.5,0,2],"from":0,"by":1.5707963267948966}}"#,
+                shuttle,
+                "frieze",
+                0.24,
+                trolley,
+            ),
+        ] {
+            stays_what_is_solid(&format!(
+                r#"{{"kind":"{cast}","at":[0,{top},0],"on":1}},
+                  {{"kind":"carrier.{kind}","at":[9,0,6],"motion":{{"path":{path},
+                  "gait":{gait},"running":true}}}},{lamp}"#
+            ));
+        }
+    }
+
+    fn stays_what_is_solid(things: &str) {
+        let room = shade_sim::Room::from_json(&format!(
+            r#"{{"size":[10,5,7],"plaster":["back"],"bottom":0,
+                "solids":[{{"look":"floor","from":[0,-1,0],"to":[10,0,7]}}],
+                "things":[{things}],
+                "start":[2,0,3],"goal":[[9,0,0],[10,1,1]],"door":"right","ideas":[]}}"#
+        ))
+        .unwrap();
+        let mut game = Game::new(std::sync::Arc::new(room));
+        let wall = game.walls()[0];
+        let mut canvas = Canvas::new(&wall, &[1.0], 1);
+        let (mut before, mut moved, mut dark) = (game.shadows()[0].clone(), 0, 0);
+        for tick in 1..=200 {
+            game.tick(shade_sim::game::Input::default());
+            let now = game.shadows()[0].clone();
+            assert!(
+                close(&game.shadows_before(1.0)[0], &before),
+                "tick {tick}: a tick back is not the tick before"
+            );
+            moved += i32::from(now != before);
+            if tick % 20 == 0 {
+                for early in [0.7, 0.3, 0.0] {
+                    let shown = &game.shadows_before(early)[0];
+                    assert!(early > 0.0 || close(shown, &now));
+                    let shines = crate::stage::shines(game.things(), -early);
+                    let seen = agrees(&mut canvas, &wall, shown, &shines, 7);
+                    assert!(seen[0] > 200, "{seen:?}");
+                    dark += seen[1];
+                }
+            }
+            before = now;
+        }
+        assert!(moved > 100 && dark > 300, "{moved} {dark}");
     }
 
     fn close(a: &Shadows, b: &Shadows) -> bool {

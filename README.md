@@ -12,6 +12,11 @@ Then the lamps begin to move, and with them the ground. A lamp that rolls along 
 the other way, and one of them carries you over the gap. A lamp that sinks on its hoist lifts you to a
 ledge. Some lamps go by themselves; others you wind up, and then you had better be in the wall.
 
+Then the room itself moves. A cart rolls a cast past a lamp that stands still, and the cast's shadow
+crosses the wall. A slab of frieze turns on a table: broadside its shadow is a bridge, end on it is a post.
+A platform rises, or swings from a beam. Push the cast you want onto the cart, wind the clockwork, and get
+into the wall; and when a crate has rolled under a ledge, step out of the wall onto the crate.
+
 Rooms are generated from a seed, and each has been solved by a machine before you see it.
 
 **Play it in the browser: <https://moenarch-games.github.io/shade/>** (keyboard or gamepad; there are no
@@ -45,7 +50,7 @@ version above.
 | Move | WASD or arrows | left stick |
 | Jump | Space | A |
 | Into the wall, and out | F or Enter | Y |
-| Take hold, let go; pick up, put down; wind a clockwork | E | X |
+| Take hold, let go; pick up, put down; wind a clockwork; push a swing; take a cast down | E | X |
 | Turn what you hold | Q | B |
 | Take back a step / start the room over | Z / R | LB / Back |
 | Look from the side | , and . | right stick |
@@ -54,10 +59,13 @@ version above.
 
 Every key can be rebound in the menu. A seed is a series of rooms: the same number gives the same rooms on
 every machine, and they get harder as you go. The lamps begin to move in room 17; **Moving lamps** in the
-menu leads straight there.
+menu leads straight there. Things begin to move in room 29, behind **Moving things**.
 
-What moves only ever moves slowly, and its whole way can be seen in the room: a rail with a buffer at each
-end, a rod with a collar for a hoist. A shadow carries whoever stands on it. If it goes from under you, or
+A cast goes up onto a cart, a table or a platform when you push it against one that is empty and at rest.
+You can ride on whatever moves. If you stand in its way, it stops and waits.
+
+What moves only ever moves slowly, and its whole way can be seen in the room: a rail or a track with a buffer
+at each end, a rod with a collar for a hoist, a ring of marks about a turning table. A shadow carries whoever stands on it. If it goes from under you, or
 squeezes you against something, you are back where you stepped in, and nothing is lost.
 
 ## Run it

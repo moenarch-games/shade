@@ -1,12 +1,13 @@
 //! A player that carries out a plan in the real game, one [`Input`] a tick: what it does, a person
 //! can do. It sees what a person sees and aims as roughly.
 
-use crate::game::{Game, Input, Mode};
+use crate::game::{BODY, Game, Input, Mode};
 use crate::math::{P2, P3, p3};
 use crate::plan::{self, Hop};
 use crate::props::Handling;
 use crate::reel::{Gait, Hunt, Leg, Mark};
 use crate::room::{Fitting, Thing};
+use crate::scene;
 use std::collections::VecDeque;
 
 /// One thing to do.
@@ -22,6 +23,10 @@ pub enum Act {
     Start { thing: usize },
     /// Go through a wall from one solid onto another.
     Cross { from: usize, onto: usize },
+    /// Push a cast up onto a deck at rest, turned so many eighths in all.
+    Load { thing: usize, on: usize, turn: u8 },
+    /// From the moving thing one stands on, step or jump onto a solid as soon as it is near.
+    Climb { onto: usize },
     /// Walk to a place on the floor one is on.
     Walk { to: P3 },
 }
@@ -42,6 +47,11 @@ enum Step {
     Turn,
     /// Push what is held along these places of its foot.
     Push(VecDeque<P3>),
+    /// Push what is held on towards this side until it goes up onto the deck.
+    Heave(P3, usize, usize),
+    /// Nothing until what slides has come to rest.
+    Settle,
+    Climb(usize),
     Crank(f64),
     Shutter,
     /// Work out the crossing with things as they are now.
@@ -78,6 +88,8 @@ pub struct Bot {
     spent: u32,
     /// The search for a way through a moving wall, from which solid onto which.
     hunt: Option<(Box<Hunt>, usize, usize)>,
+    /// How often something had had to wait when its way was planned: later it is another way.
+    holdups: u32,
     /// How many ticks late it is with everything it times, or early if less than 0.
     late: i32,
     /// The furthest that shadows have carried and lifted it on a way.
@@ -118,6 +130,7 @@ impl Bot {
             last: Input::default(),
             spent: 0,
             hunt: None,
+            holdups: 0,
             late: 0,
             carried: 0.0,
             lifted: 0.0,
@@ -183,7 +196,8 @@ impl Bot {
             };
             self.spent += 1;
             // To wait for what moves is no loss of time.
-            if self.spent > PATIENCE && !matches!(step, Step::Till(..) | Step::Leg(..))
+            if self.spent > PATIENCE
+                && !matches!(step, Step::Till(..) | Step::Leg(..) | Step::Climb(_))
                 || self.spent > 5 * PATIENCE
             {
                 return Err(stuck("it takes too long"));
@@ -194,7 +208,7 @@ impl Bot {
                     let step = self.steps.pop_front();
                     self.spent = 0;
                     if let Some(Step::Till(tick, Some(again))) = step
-                        && game.ticks() > tick + 6
+                        && (game.ticks() > tick + 6 || game.holdups() != self.holdups)
                     {
                         // Too late for this chance: it looks for another.
                         self.steps.clear();
@@ -203,7 +217,10 @@ impl Bot {
                         continue;
                     }
                     if let Some(Step::Look { from, onto }) = step {
-                        if game.things().iter().any(moves) {
+                        self.holdups = game.holdups();
+                        // Onto a thing the way is looked for as if it moved, at rest or not.
+                        let solids = game.room().solids.len();
+                        if onto >= solids || game.things().iter().any(moves) {
                             let (room, me) = (game.shared_room(), game.figure().at);
                             let hunt = Hunt::new(room, game.things(), me, from, onto);
                             self.hunt = Some((Box::new(hunt), from, onto));
@@ -271,10 +288,20 @@ fn walk(game: &Game, to: P3) -> Result<VecDeque<P3>, &'static str> {
             && high(p.x, floor.to.x, size.x)
             && high(p.z, floor.to.z, size.z)
     };
+    // It keeps off the way of what goes, unless it stands on it already.
+    let things = game.things();
+    let swept: Vec<_> = (0..things.len())
+        .filter(|&i| moves(&things[i]))
+        .map(|i| scene::sweep(things, i))
+        .filter(|sweep| !sweep.iter().any(|part| part.touches(me, 0.3, BODY.1)))
+        .flatten()
+        .collect();
     // Where one stands is free, however close.
     let free = |p: P3| {
         (p - me).length() < 0.25
-            || on(p) && plan::is_free(game.room(), game.things(), p, 0.3, game.held())
+            || on(p)
+                && plan::is_free(game.room(), things, p, 0.3, game.held())
+                && !swept.iter().any(|part| part.touches(p, 0.3, BODY.1))
     };
     plan::route(size, me, to, free)
         .map(Into::into)
@@ -284,9 +311,11 @@ fn walk(game: &Game, to: P3) -> Result<VecDeque<P3>, &'static str> {
 fn prepare(game: &Game, act: Act) -> Result<Vec<Step>, &'static str> {
     match act {
         Act::Walk { to } => Ok(vec![Step::Walk(walk(game, to)?)]),
-        Act::Cross { from, onto } => Ok(vec![Step::Look { from, onto }]),
+        Act::Cross { from, onto } => Ok(vec![Step::Settle, Step::Look { from, onto }]),
+        Act::Climb { onto } => Ok(vec![Step::Climb(onto)]),
+        Act::Load { thing, on, turn } => load(game, thing, on, turn),
         Act::Crank { thing, at } => {
-            let grip = game.things()[thing].grip();
+            let grip = scene::grip(game.things(), thing);
             let steps = [Step::Face(grip, 0), Step::Hold, Step::Crank(at), Step::Hold];
             Ok([Step::Walk(beside(game, grip, 0.55)?)]
                 .into_iter()
@@ -294,9 +323,16 @@ fn prepare(game: &Game, act: Act) -> Result<Vec<Step>, &'static str> {
                 .collect())
         }
         Act::Shutter { thing } | Act::Start { thing } => {
-            let grip = game.things()[thing].grip();
+            let grip = scene::grip(game.things(), thing);
             let steps = [Step::Face(grip, 0), Step::Shutter];
-            Ok([Step::Walk(beside(game, grip, 0.55)?)]
+            // What is pushed off itself is as wide as its deck.
+            let hangs = game.things()[thing].prop().boxes.is_empty();
+            let far = if hangs && matches!(act, Act::Start { .. }) {
+                1.15
+            } else {
+                0.55
+            };
+            Ok([Step::Walk(beside(game, grip, far)?)]
                 .into_iter()
                 .chain(steps)
                 .collect())
@@ -352,7 +388,49 @@ fn carry(game: &Game, thing: usize, at: P3) -> Result<Vec<Step>, &'static str> {
     ])
 }
 
+/// Pushes a cast against the deck's long side and on, till it goes up.
+fn load(game: &Game, thing: usize, on: usize, turn: u8) -> Result<Vec<Step>, &'static str> {
+    let things = game.things();
+    let (_, base) = things[on].deck(0.0).ok_or("it bears nothing")?;
+    let mut turned = things[thing].clone();
+    turned.turn = turn;
+    let (x, z) = plan::extent(&turned);
+    let deck = scene::placed(things, on, 0.0).1;
+    let (wide, deep) = deck.iter().fold((0.0_f64, 0.0_f64), |(x, z), part| {
+        let (px, pz) = part.extent();
+        (x.max(px), z.max(pz))
+    });
+    let mut why = "no way to what bears it";
+    for (sx, sz) in [(0.0, 1.0), (1.0, 0.0), (-1.0, 0.0), (0.0, -1.0)] {
+        let side = p3(sx, 0.0, sz);
+        let far = (sx * (x + wide)).abs() + (sz * (z + deep)).abs() + 0.05;
+        let mut at = base.at + side * far;
+        at.y = things[thing].at.y;
+        // It has to be pushed from the far side: whoever holds it stands there.
+        match push_from(game, thing, at, turn, Some(side)) {
+            Ok(mut steps) => {
+                steps.pop();
+                steps.extend([Step::Heave(side, thing, on), Step::Settle]);
+                return Ok(steps);
+            }
+            Err(error) => why = error,
+        }
+    }
+    Err(why)
+}
+
 fn push(game: &Game, thing: usize, at: P3, turn: u8) -> Result<Vec<Step>, &'static str> {
+    push_from(game, thing, at, turn, None)
+}
+
+/// Pushes a thing to a place, standing on any side of it or on this one.
+fn push_from(
+    game: &Game,
+    thing: usize,
+    at: P3,
+    turn: u8,
+    only: Option<P3>,
+) -> Result<Vec<Step>, &'static str> {
     let room = game.room();
     let now = &game.things()[thing];
     let turns = (8 + turn % 8 - now.turn % 8) % 8;
@@ -375,6 +453,9 @@ fn push(game: &Game, thing: usize, at: P3, turn: u8) -> Result<Vec<Step>, &'stat
     }
     let mut why = "no side to push it from";
     for (sx, sz) in sides {
+        if only.is_some_and(|side| side != p3(sx, 0.0, sz)) {
+            continue;
+        }
         let reach = if turns > 0 {
             let far = (x * x + z * z).sqrt() + 0.3;
             if far - x.max(z) > 0.66 || (sx * x + sz * z).abs() < x.max(z) - 1e-9 {
@@ -492,6 +573,40 @@ fn advance(
                 way.pop_front();
             }
             Ok(None)
+        }
+        Step::Heave(side, thing, on) => {
+            if game.things()[*thing].on == Some(*on) {
+                return Ok(None);
+            }
+            if game.held().is_none() || spent > 90 {
+                return Err("it does not go up");
+            }
+            Ok(Some(steer(*side * -1.0)))
+        }
+        Step::Settle => {
+            let slides = game.things().iter().any(|thing| thing.slide.is_some());
+            Ok(slides.then(Input::default))
+        }
+        Step::Climb(onto) => {
+            let solid = &game.room().solids[*onto];
+            let inset = |p: f64, a: f64, b: f64| p.clamp((a + 0.3).min(b), (b - 0.3).max(a));
+            let to = p3(
+                inset(me.at.x, solid.from.x, solid.to.x),
+                me.at.y,
+                inset(me.at.z, solid.from.z, solid.to.z),
+            );
+            let off = to - me.at;
+            if (me.at.y - solid.to.y).abs() < 0.06 && me.grounded && off.length() < 0.1 {
+                return Ok(None);
+            }
+            // The gap between the edge and what it stands on, at the least.
+            if me.grounded && off.length() > 1.3 {
+                return Ok(Some(Input::default()));
+            }
+            Ok(Some(Input {
+                jump: me.grounded && !last.jump && off.length() < 0.95,
+                ..steer(off)
+            }))
         }
         Step::Crank(to) => {
             let held = game.held().ok_or("it holds no crank")?;

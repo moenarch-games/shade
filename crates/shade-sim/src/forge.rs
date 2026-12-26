@@ -7,6 +7,7 @@
 //! The work is cut into small [`Forge::work`] portions, so a client can forge the next room while
 //! the player is in this one. A seed and a level fix the room on every platform.
 
+mod carried;
 mod moving;
 mod store;
 
@@ -16,6 +17,7 @@ use crate::hash::mix;
 use crate::math::{P3, p2, p3};
 use crate::plan::{self, crossing, has_goal, reachable, stands};
 use crate::room::{Fitting, Idea, Room, Side, Solid, Thing};
+use crate::scene;
 use crate::shadow::Wall;
 
 /// How hard a room is: which ideas it needs. Levels past the last are like it.
@@ -23,29 +25,30 @@ use crate::shadow::Wall;
 pub struct Level(pub u8);
 
 impl Level {
-    pub const LAST: Self = Self(15);
+    pub const LAST: Self = Self(22);
     /// The first one with lights that move.
     pub const MOVING: Self = Self(10);
+    /// The first one with casts that move.
+    pub const CARRIED: Self = Self(16);
 
     /// The level of room `number` (from 0) of the sequence that teaches the game.
     #[must_use]
     pub fn of_room(number: u32) -> Self {
-        const LESSONS: [u8; 28] = [
+        const LESSONS: [u8; 42] = [
             1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 6, 8, 7, 8, 10, 10, 11, 11, 12, 12, 13, 13, 14, 15,
-            14, 15,
+            14, 15, 16, 16, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 22, 22,
         ];
         /// After the lessons everything mixes, the hard ones more often.
-        const MIXED: [u8; 8] = [15, 9, 13, 14, 8, 15, 11, 9];
+        const MIXED: [u8; 12] = [22, 15, 9, 20, 13, 19, 14, 22, 8, 18, 15, 11];
         let level = LESSONS.get(number as usize).copied();
         Self(level.unwrap_or(MIXED[number as usize % MIXED.len()]))
     }
 
-    /// The first room of a sequence whose lights move.
+    /// The first room of a sequence that is of this level or beyond: where the lights begin to move,
+    /// say, or the things.
     #[must_use]
-    pub fn first_moving() -> u32 {
-        (0..)
-            .find(|&i| Self::of_room(i) >= Self::MOVING)
-            .unwrap_or(0)
+    pub fn first_of(level: Self) -> u32 {
+        (0..).find(|&i| Self::of_room(i) >= level).unwrap_or(0)
     }
 
     /// The ideas a room of this level cannot do without.
@@ -65,6 +68,12 @@ impl Level {
             12 => &[Idea::Start],
             13 => &[Idea::Rhythm],
             14 => &[Idea::Start, Idea::Thing],
+            16 => &[Idea::Travel, Idea::Ride],
+            17 => &[Idea::Whirl],
+            19 => &[Idea::Board],
+            20 => &[Idea::Load, Idea::Start],
+            21 => &[Idea::Both],
+            // Rises, swings or grows (18), and everything mixed.
             _ => &[],
         }
     }
@@ -340,8 +349,14 @@ impl Forge {
 
     fn draw(&mut self) -> Result<Stage, Reject> {
         if self.level >= Level::MOVING {
-            let draft = moving::draft(&mut self.dice, self.level).ok_or(Reject::Crowded)?;
-            let watch = moving::Watch::new(draft, self.level, self.trusted);
+            let (draft, board) = if self.level >= Level::CARRIED {
+                let drawn = carried::draft(&mut self.dice, self.level).ok_or(Reject::Crowded)?;
+                ((drawn.draft, drawn.solved), drawn.board)
+            } else {
+                let draft = moving::draft(&mut self.dice, self.level);
+                (draft.ok_or(Reject::Crowded)?, None)
+            };
+            let watch = moving::Watch::new(draft, board, self.level, self.trusted);
             return Ok(Stage::Watch(Box::new(watch)));
         }
         let draft = draft(&mut self.dice, self.level).ok_or(Reject::Crowded)?;
@@ -532,7 +547,7 @@ fn solves(draft: &Draft, things: &[Thing]) -> Option<Found> {
         });
     };
     // What is worked from the ledge is changed there, the rest before.
-    let ledge = |&i: &usize| things[i].fitting.is_some() && things[i].grip().y > 0.5;
+    let ledge = |&i: &usize| things[i].fitting.is_some() && scene::grip(things, i).y > 0.5;
     let (then, first): (Vec<usize>, Vec<usize>) = changed.into_iter().partition(ledge);
     let mut before = things.to_vec();
     for &i in &then {
@@ -639,7 +654,11 @@ fn shuffled(dice: &mut Dice, draft: &Draft, change: f64) -> Option<Vec<Thing>> {
         // Without its window nothing leads on from the ledge between two crossings.
         let needed = draft.middle.is_some() && things[i].fitting.is_some();
         // A clockwork stays where it is.
-        if things[i].motion.is_some() || things[i].fixed || !(needed || dice.chance(change)) {
+        if things[i].motion.is_some()
+            || things[i].on.is_some()
+            || things[i].fixed
+            || !(needed || dice.chance(change))
+        {
             continue;
         }
         let swivel = things[i].swivel;
@@ -958,13 +977,9 @@ fn draft(dice: &mut Dice, level: Level) -> Option<Draft> {
         for _ in 0..12 {
             let at = shell.near(dice, (0.7, floor_end.min(length) - 0.7), d);
             let mut thing = Thing {
-                kind: kind.to_owned(),
-                at,
-                turn: 0,
                 fixed: !loose,
                 swivel: loose && level.0 == 5,
-                fitting: None,
-                motion: None,
+                ..Thing::new(kind, at)
             };
             if kind == "lamp.mast" {
                 let foot = wall.foot(at).0.u;
@@ -1061,17 +1076,12 @@ fn shutter(dice: &mut Dice, shell: &Shell) -> Option<Thing> {
         return None;
     }
     Some(Thing {
-        kind: "lamp.window".to_owned(),
-        at: plane.point(p2(u, v), 0.0),
-        turn: 0,
-        fixed: false,
-        swivel: false,
         fitting: Some(Fitting::Window {
             source,
             opening,
             handle,
             open: false,
         }),
-        motion: None,
+        ..Thing::new("lamp.window", plane.point(p2(u, v), 0.0))
     })
 }

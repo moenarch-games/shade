@@ -1,14 +1,16 @@
-//! Lamps that move: what they hang from and what drives them. The simulation says where a lamp is at
-//! a moment; everything else about it follows from that, so what is seen moving is what moves the
-//! shadow. It all hangs from above, where the ceiling would be: under a lamp there may be a pit.
+//! What moves by itself: lamps and what carries casts, what they hang from or run on, and what
+//! drives them. The simulation says where each is at a moment; everything else about it follows from
+//! that, so what is seen moving is what moves the shadow. Lamps hang from above, where the ceiling
+//! would be: under a lamp there may be a pit.
 
 use render_engine::glam::{Mat4, Quat, Vec3};
+use shade_sim::body::Pose;
 use shade_sim::motion::{Motion, Path};
 use shade_sim::room::Thing;
 
 use crate::stage::vec3;
 
-/// A piece of a moving lamp by its name in the kit, and how its place comes about.
+/// A piece of something that moves by its name in the kit, and how its place comes about.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Part {
     /// It stays where it was put.
@@ -23,6 +25,32 @@ pub enum Part {
     Rod,
     /// The key of the clockwork, turning as long as it runs.
     Key,
+    /// What bears a cast, as the simulation has it.
+    Deck,
+    /// One of the ropes a platform hangs on, from this point above to so far beside its middle.
+    Rope { from: Vec3, to: Vec3 },
+}
+
+/// Where a pose puts a piece.
+#[allow(clippy::cast_possible_truncation)]
+pub fn matrix(pose: &Pose) -> Mat4 {
+    let (cos, sin) = pose.spin();
+    let (cos, sin) = (cos as f32, sin as f32);
+    Mat4::from_cols(
+        Vec3::new(cos, 0.0, -sin).extend(0.0),
+        Vec3::Y.extend(0.0),
+        Vec3::new(sin, 0.0, cos).extend(0.0),
+        vec3(pose.at).extend(1.0),
+    )
+}
+
+/// The timber over a point at the ceiling, from the back wall to a little before it: what hangs
+/// there, hangs from it.
+pub fn beam(at: Vec3) -> Mat4 {
+    let long = Vec3::ONE.with_x(at.z + 0.45);
+    Mat4::from_translation(at.with_z(at.z + 0.45))
+        * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2)
+        * Mat4::from_scale(long)
 }
 
 /// How far beside the lamp its counterweight hangs.
@@ -38,17 +66,90 @@ fn lengthwise(from: Vec3, to: Vec3) -> Mat4 {
     Mat4::from_rotation_y((-along.z).atan2(along.x))
 }
 
-/// Everything a moving lamp consists of, in a room as high as `top`.
+/// How high a platform's frame is, over its rollers.
+const FRAME: f32 = 0.15;
+/// Where a platform's ropes hold it, beside its middle.
+const CORNER: Vec3 = Vec3::new(0.70, 0.10, 0.50);
+
+/// What carries a cast: the track it runs on, the ring it turns in, or what it hangs from.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+fn carrier(thing: &Thing, motion: &Motion, top: f32) -> Vec<(&'static str, Part)> {
+    let moved = |at: Vec3| Part::Still(Mat4::from_translation(at));
+    match motion.path {
+        Path::Line { from, to } if thing.kind == "carrier.cart" => {
+            // The track goes as far as the cart's own ends do.
+            let (from, to) = (vec3(from), vec3(to));
+            let along = (to - from).normalize_or(Vec3::X);
+            let turn = lengthwise(from, to);
+            let half = 0.75 * along.x.abs() + 0.55 * along.z.abs();
+            let (a, b) = (from - along * half, to + along * half);
+            let long = a.distance(b);
+            let bar = Mat4::from_translation(a) * turn * Mat4::from_scale(Vec3::ONE.with_x(long));
+            let back = Mat4::from_rotation_y(std::f32::consts::PI);
+            let mut all = vec![
+                ("track.bar", Part::Still(bar)),
+                ("track.stop", Part::Still(Mat4::from_translation(a) * turn)),
+                (
+                    "track.stop",
+                    Part::Still(Mat4::from_translation(b) * turn * back),
+                ),
+                ("cart", Part::Deck),
+            ];
+            let count = (long / 0.6).floor() as u32;
+            let first = (long - count as f32 * 0.6) / 2.0;
+            all.extend((0..=count).map(|i| {
+                let at = a + along * (first + i as f32 * 0.6);
+                (
+                    "track.sleeper",
+                    Part::Still(Mat4::from_translation(at) * turn),
+                )
+            }));
+            all
+        }
+        Path::Wheel { at, .. } => vec![("table.base", moved(vec3(at))), ("table", Part::Deck)],
+        _ => {
+            // A swing's pivot is where its ropes are held; a hoist's is under the ceiling.
+            let over = match motion.path {
+                Path::Swing { pivot, .. } => vec3(pivot) + CORNER.with_x(0.0).with_z(0.0),
+                _ => vec3(motion.place(0.0)).with_y(top - FRAME),
+            };
+            let mut all = vec![("cradle", Part::Deck), ("cradle.frame", moved(over))];
+            for x in [-1.0, 1.0] {
+                let beside = over.with_y(top) + Vec3::X * (0.55 * x);
+                all.push(("beam", Part::Still(beam(beside))));
+                for z in [-1.0, 1.0] {
+                    let to = CORNER * Vec3::new(x, 1.0, z);
+                    let from = over + to.with_y(0.0);
+                    all.push(("cradle.rope", Part::Rope { from, to }));
+                }
+            }
+            all
+        }
+    }
+}
+
+/// Everything that something which moves consists of, in a room as high as `top`.
 #[allow(clippy::cast_possible_truncation)]
 pub fn parts(thing: &Thing, top: f32) -> Vec<(&'static str, Part)> {
     let Some(motion) = &thing.motion else {
         return Vec::new();
     };
     let stand = Mat4::from_translation(vec3(thing.at));
-    let mut all = vec![
-        ("clockwork", Part::Still(stand)),
-        ("clockwork.key", Part::Key),
-    ];
+    let mut all = Vec::new();
+    // What is pushed off by hand has none.
+    if !thing.prop().boxes.is_empty() {
+        all.push(("clockwork", Part::Still(stand)));
+        all.push(("clockwork.key", Part::Key));
+    }
+    if thing.prop().deck.is_some() {
+        all.extend(carrier(thing, motion, top));
+        return all;
+    }
+    let above = |at: Vec3| ("beam", Part::Still(beam(at.with_y(top))));
     let hanger = |at: Vec3| {
         let long = Vec3::ONE.with_y((top - at.y).max(0.1));
         Part::Still(Mat4::from_translation(at) * Mat4::from_scale(long))
@@ -60,6 +161,7 @@ pub fn parts(thing: &Thing, top: f32) -> Vec<(&'static str, Part)> {
             let low = from.y.min(to.y);
             let guide = from.with_y(low - 0.12) - Vec3::Z * 0.12;
             all.extend([
+                above(from + BESIDE / 2.0),
                 ("hoist.pulley", Part::Still(Mat4::from_translation(ceiling))),
                 ("hoist.guide", hanger(guide)),
                 ("hoist.stop", Part::Still(Mat4::from_translation(guide))),
@@ -81,6 +183,8 @@ pub fn parts(thing: &Thing, top: f32) -> Vec<(&'static str, Part)> {
                 |at: Vec3, off: f32| Part::Still(Mat4::from_translation(at + along * off) * turn);
             all.extend([
                 ("rail.bar", Part::Still(bar)),
+                above(from - along * 0.2),
+                above(to + along * 0.2),
                 ("rail.hanger", hanger(from - along * 0.2)),
                 ("rail.hanger", hanger(to + along * 0.2)),
                 ("rail.stop", stop(from, -0.16)),
@@ -92,13 +196,15 @@ pub fn parts(thing: &Thing, top: f32) -> Vec<(&'static str, Part)> {
             let along = vec3(along);
             let place = Mat4::from_translation(vec3(pivot)) * lengthwise(Vec3::ZERO, along);
             all.extend([
+                above(vec3(pivot)),
                 ("pendulum.pivot", Part::Still(place)),
                 ("pendulum.rod", Part::Rod),
                 ("pendulum.lamp", Part::Lamp),
             ]);
         }
-        Path::Turn { at, .. } => {
+        Path::Turn { at, .. } | Path::Wheel { at, .. } => {
             all.extend([
+                above(vec3(at)),
                 ("rail.hanger", hanger(vec3(at) + Vec3::Y * 0.27)),
                 ("lantern.housing", Part::Lamp),
             ]);
@@ -117,6 +223,16 @@ impl Part {
         let at = vec3(motion.place(late));
         match self {
             Self::Still(place) => place,
+            Self::Deck => {
+                let pose = thing.deck(late).map(|(_, pose)| pose);
+                pose.map_or(Mat4::IDENTITY, |pose| matrix(&pose))
+            }
+            Self::Rope { from, to } => {
+                let end = at + to;
+                let up = Quat::from_rotation_arc(Vec3::Y, (from - end).normalize_or(Vec3::Y));
+                let long = Vec3::ONE.with_y(from.distance(end));
+                Mat4::from_translation(end) * Mat4::from_quat(up) * Mat4::from_scale(long)
+            }
             Self::Lamp => Mat4::from_translation(at) * leaning(motion, late),
             Self::Weight => Mat4::from_translation(weight(motion, late)),
             Self::Cord { top, weight: other } => {
@@ -136,7 +252,8 @@ impl Part {
                 Mat4::from_translation(vec3(pivot)) * leaning(motion, late) * Mat4::from_scale(long)
             }
             Self::Key => {
-                let clock = f64::from(motion.clock) + if motion.running { late } else { 0.0 };
+                let goes = motion.running && !motion.waits;
+                let clock = f64::from(motion.clock) + if goes { late } else { 0.0 };
                 // A quarter of a turn a second, by which one sees that it goes.
                 let turn = clock / 240.0 * std::f64::consts::TAU;
                 Mat4::from_translation(vec3(thing.at) + KEY) * Mat4::from_rotation_z(-turn as f32)
@@ -154,7 +271,7 @@ fn leaning(motion: &Motion, late: f64) -> Mat4 {
             let down = vec3(motion.place(late) - pivot).normalize_or(Vec3::NEG_Y);
             Mat4::from_quat(Quat::from_rotation_arc(Vec3::NEG_Y, down))
         }
-        Path::Turn { .. } => Mat4::from_rotation_y(motion.angle(late) as f32),
+        Path::Turn { .. } | Path::Wheel { .. } => Mat4::from_rotation_y(motion.angle(late) as f32),
     }
 }
 
@@ -178,6 +295,39 @@ mod tests {
                 "start":[1,0,1],"goal":[[0,0,0],[1,1,1]],"door":"left","ideas":[]}}"#
         ));
         room.unwrap().things[0].clone()
+    }
+
+    /// Its ropes hold a platform at its corners wherever it is, and are as long all the way of a swing.
+    #[test]
+    fn what_carries_a_cast_goes_with_it() {
+        let swing = lamp(
+            "carrier.swing",
+            r#""path":{"swing":{"pivot":[4,4.67,3],"length":4.42,"reach":0.3,"along":[1,0,0],"pushed":true}},
+               "gait":{"round":{"period":360}}"#,
+        );
+        let table = lamp(
+            "carrier.table",
+            r#""path":{"wheel":{"at":[4,0,3],"from":0.3,"by":1.5}},"gait":{"shuttle":{"travel":240,"rest":60}}"#,
+        );
+        for clock in [0, 47, 133] {
+            let mut thing = swing.clone();
+            thing.motion.as_mut().unwrap().clock = clock;
+            let all = parts(&thing, 5.0);
+            assert!(all.iter().all(|(name, _)| !name.starts_with("clockwork")));
+            for (_, rope) in all.iter().filter(|(name, _)| *name == "cradle.rope") {
+                let place = rope.place(&thing, 0.4);
+                let (end, start) = (place.w_axis, place * Vec3::Y.extend(1.0));
+                let from = vec3(thing.motion.unwrap().place(0.4)) + CORNER;
+                assert!((end.y - from.y).abs() < 1e-4 && (start.y - 4.77).abs() < 1e-4);
+                assert!((end.distance(start) - 4.42).abs() < 1e-4);
+            }
+            let mut thing = table.clone();
+            thing.motion.as_mut().unwrap().clock = clock;
+            let (_, pose) = thing.deck(0.4).unwrap();
+            let mark = Part::Deck.place(&thing, 0.4).transform_point3(Vec3::Z);
+            let there = vec3(pose.place(shade_sim::math::p3(0.0, 0.0, 1.0)));
+            assert!(mark.distance(there) < 1e-5);
+        }
     }
 
     /// The rod ends where the light is, the cord too, and the lamp is there.

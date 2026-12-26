@@ -7,9 +7,11 @@
 //! than the player's (then a way that is found exists) or a little better (then a way that is not
 //! found does not).
 
+use crate::body::Pose;
 use crate::convex::Convex;
 use crate::game::{ASIDE, DROP, FALL, LEAP, LIFT, REACH, RUN, SHADOW};
 use crate::math::{P2, P3, p2, p3};
+use crate::props::Block;
 use crate::room::{Room, Thing};
 use crate::shadow::{Shadows, Wall};
 use crate::{TICK, scene};
@@ -59,22 +61,48 @@ pub fn surfaces(room: &Room, things: Option<&[Thing]>) -> Vec<Surface> {
         to,
     };
     let mut all: Vec<Surface> = room.solids.iter().map(|s| top(s.from, s.to)).collect();
-    for thing in things.unwrap_or_default() {
-        for block in &thing.prop().boxes {
-            let (mut low, mut high) = (p3(1e9, 1e9, 1e9), p3(-1e9, -1e9, -1e9));
-            for (x, z) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
-                let corner = p3(block.half.x * x, block.half.y, block.half.z * z);
-                let p = thing.place(block.at + corner);
-                low = p3(low.x.min(p.x), p.y, low.z.min(p.z));
-                high = p3(high.x.max(p.x), p.y, high.z.max(p.z));
-            }
-            all.push(Surface {
-                from: low,
-                to: high,
-            });
+    let things = things.unwrap_or_default();
+    for (i, thing) in things.iter().enumerate() {
+        let deck = thing.deck(0.0);
+        let own = (&thing.prop().boxes, scene::pose(things, i, 0.0));
+        let deck = deck.map(|(deck, pose)| (&deck.boxes, pose));
+        for (blocks, pose) in [Some(own), deck].into_iter().flatten() {
+            all.extend(blocks.iter().map(|block| upper(block, &pose)));
         }
     }
     all
+}
+
+/// The top of a block of something at `pose`.
+fn upper(block: &Block, pose: &Pose) -> Surface {
+    let (mut low, mut high) = (p3(1e9, 1e9, 1e9), p3(-1e9, -1e9, -1e9));
+    for (x, z) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+        let corner = p3(block.half.x * x, block.half.y, block.half.z * z);
+        let p = pose.place(block.at + corner);
+        low = p3(low.x.min(p.x), p.y, low.z.min(p.z));
+        high = p3(high.x.max(p.x), p.y, high.z.max(p.z));
+    }
+    Surface {
+        from: low,
+        to: high,
+    }
+}
+
+/// The number [`surfaces`] gives the top of thing `i`: of its first box, or of its deck.
+#[must_use]
+pub fn top_of(room: &Room, things: &[Thing], i: usize) -> usize {
+    let blocks = |thing: &Thing| {
+        let deck = thing
+            .prop()
+            .deck
+            .as_ref()
+            .filter(|_| thing.motion.is_some());
+        thing.prop().boxes.len() + deck.map_or(0, |deck| deck.boxes.len())
+    };
+    let own = things[i].prop().deck.as_ref();
+    room.solids.len()
+        + things[..i].iter().map(blocks).sum::<usize>()
+        + own.map_or(0, |_| things[i].prop().boxes.len())
 }
 
 impl Surface {
@@ -583,16 +611,19 @@ pub fn is_free(room: &Room, things: &[Thing], at: P3, radius: f64, but: Option<u
             .iter()
             .all(|solid| !(overlaps(solid.from.y, solid.to.y) && solid.covers(at, radius)))
         && things.iter().enumerate().all(|(i, thing)| {
-            but == Some(i)
-                || thing.prop().boxes.iter().all(|block| {
-                    let away = (8 - thing.turn % 8) % 8;
-                    let off = crate::math::turned(at - thing.at, away) - block.at;
+            let clear = |blocks: &[Block], pose: &Pose| {
+                blocks.iter().all(|block| {
+                    let off = pose.local(at) - block.at;
                     let x = (off.x.abs() - block.half.x).max(0.0);
                     let z = (off.z.abs() - block.half.z).max(0.0);
-                    let middle = thing.at.y + block.at.y;
+                    let middle = pose.at.y + block.at.y;
                     !overlaps(middle - block.half.y, middle + block.half.y)
                         || x * x + z * z > radius * radius
                 })
+            };
+            but == Some(i)
+                || clear(&thing.prop().boxes, &scene::pose(things, i, 0.0))
+                    && (thing.deck(0.0)).is_none_or(|(deck, pose)| clear(&deck.boxes, &pose))
         })
 }
 
@@ -646,10 +677,16 @@ pub fn stands(room: &Room, things: &[Thing], i: usize, margin: f64) -> bool {
                 || solid.from.y >= at.y + top
                 || apart(solid.from + half, (half.x, half.z))
         })
-        && things
-            .iter()
-            .enumerate()
-            .all(|(j, other)| other.fitting.is_some() || j == i || apart(other.at, extent(other)))
+        && things.iter().enumerate().all(|(j, other)| {
+            let swept = || {
+                let sweep = scene::sweep(things, j);
+                (sweep.iter()).all(|part| apart(part.at, (part.half.x, part.half.z)))
+            };
+            other.fitting.is_some()
+                || j == i
+                || other.on.is_some()
+                || apart(other.at, extent(other)) && swept()
+        })
 }
 
 /// A way about a floor: from `from` to `to` over a grid, through what `free` allows, as few

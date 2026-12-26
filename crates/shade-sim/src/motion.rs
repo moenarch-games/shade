@@ -1,5 +1,5 @@
-//! What moves by itself: a lamp on its rail, a hoist, a pendulum, a lantern that turns. Where it is
-//! is a function of its clock alone, a whole number of ticks, so a moment of a room can be kept,
+//! What moves by itself: a lamp on its rail, a hoist, a pendulum, a lantern that turns; a cart, a
+//! turning table, a platform that rises or swings with what stands on it. Where it is is a function of its clock alone, a whole number of ticks, so a moment of a room can be kept,
 //! taken back and looked ahead at exactly.
 
 use crate::math::{P3, p3};
@@ -18,10 +18,16 @@ pub enum Path {
         length: f64,
         reach: f64,
         along: P3,
+        /// Whether it hangs straight down at first and is pushed off from there, towards `along`;
+        /// else it starts from its far side.
+        #[serde(default)]
+        pushed: bool,
     },
     /// Round and round about the vertical at one point: a lantern with one open side, `open` wide
     /// to either side and up and down, as tangents.
     Turn { at: P3, open: (f64, f64) },
+    /// About the vertical at one point, from the angle `from` on by the angle `by` (radians).
+    Wheel { at: P3, from: f64, by: f64 },
 }
 
 /// How it goes along its way.
@@ -50,6 +56,9 @@ pub struct Motion {
     /// Whether the next run, or this one, leads back from the far end.
     #[serde(default)]
     pub back: bool,
+    /// Something stood in its way in the last tick, and it waited.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits: bool,
 }
 
 /// Slow at both ends: 0 to 1 as `x` goes from 0 to 1.
@@ -76,6 +85,7 @@ impl Motion {
 
     /// Goes on by so many ticks, if it runs.
     pub fn advance(&mut self, ticks: u32) {
+        self.waits = false;
         if !self.running {
             return;
         }
@@ -87,6 +97,23 @@ impl Motion {
             self.running = false;
             self.back = !self.back;
         }
+    }
+
+    /// The same held still at a share of its way, there or back or round.
+    #[must_use]
+    pub fn held(mut self, share: f64) -> Self {
+        let ticks = |ticks: u32| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let at = (f64::from(ticks) * share).round() as u32;
+            at
+        };
+        self.running = false;
+        self.clock = match self.gait {
+            Gait::Shuttle { travel, .. } => ticks(travel),
+            Gait::Once { lead, travel } => lead + ticks(travel),
+            Gait::Round { period } => ticks(period),
+        };
+        self
     }
 
     /// Starts it, unless it runs.
@@ -109,7 +136,12 @@ impl Motion {
     /// moments between two ticks are only for showing).
     #[must_use]
     pub fn share(&self, late: f64) -> f64 {
-        let clock = f64::from(self.clock) + if self.running { late } else { 0.0 };
+        let clock = f64::from(self.clock)
+            + if self.running && !self.waits {
+                late
+            } else {
+                0.0
+            };
         match self.gait {
             Gait::Shuttle { travel, rest } => {
                 let (travel, rest) = (f64::from(travel), f64::from(rest));
@@ -180,7 +212,7 @@ impl Path {
                 pivot + along * (length * libm::sin(angle))
                     - p3(0.0, length * libm::cos(angle), 0.0)
             }
-            Self::Turn { at, .. } => at,
+            Self::Turn { at, .. } | Self::Wheel { at, .. } => at,
         }
     }
 
@@ -190,7 +222,13 @@ impl Path {
         let round = share * std::f64::consts::TAU;
         match *self {
             Self::Line { .. } => 0.0,
+            Self::Swing {
+                reach,
+                pushed: true,
+                ..
+            } => reach * libm::sin(round),
             Self::Swing { reach, .. } => reach * libm::cos(round),
+            Self::Wheel { from, by, .. } => from + by * share,
             Self::Turn { .. } => round,
         }
     }
@@ -220,6 +258,7 @@ mod tests {
             clock: 0,
             running: true,
             back: false,
+            waits: false,
         }
     }
 
@@ -269,6 +308,7 @@ mod tests {
                 length: 3.0,
                 reach: 0.5,
                 along: p3(1.0, 0.0, 0.0),
+                pushed: false,
             },
             Gait::Round { period: 400 },
         );
@@ -286,5 +326,28 @@ mod tests {
         assert!(middle(&lantern).abs() < 1e-9);
         lantern.advance(100);
         assert!((middle(&lantern) - 0.16).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_table_turns_a_quarter_and_back_and_what_waits_stands_still_between_ticks() {
+        let wheel = Path::Wheel {
+            at: p3(0.0, 0.0, 0.0),
+            from: 0.5,
+            by: 1.0,
+        };
+        let gait = Gait::Shuttle {
+            travel: 100,
+            rest: 20,
+        };
+        let mut table = motion(wheel, gait);
+        table.advance(110);
+        assert_eq!(table.angle(0.0), 1.5);
+        table.advance(60);
+        assert_eq!(table.angle(0.0), 1.0);
+        assert!(table.angle(-0.5) > 1.0);
+        table.waits = true;
+        assert_eq!(table.angle(-0.5), 1.0);
+        table.advance(1);
+        assert!(!table.waits && table.angle(0.0) < 1.0);
     }
 }

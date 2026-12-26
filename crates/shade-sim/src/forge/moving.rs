@@ -4,13 +4,14 @@
 //! real game, on time, early and late: a room that wants quick fingers is thrown away.
 
 use super::{Dice, Draft, Found, Level, Reject, Shape, Shell, shell, shuffled};
-use crate::bot::{Act, Bot, Turn};
+use crate::bot::{Act, Bot, Turn, wanders_out};
 use crate::game::{Game, Input};
-use crate::math::{P3, p2};
+use crate::math::{P3, p2, p3};
 use crate::motion::{Gait, Motion, Path};
 use crate::plan::{self, has_goal, stands};
 use crate::reel::{self, Hunt};
 use crate::room::{Idea, Room, Thing};
+use crate::scene;
 use std::sync::Arc;
 
 /// How many ticks late the bot has to get away with, or early.
@@ -35,7 +36,7 @@ struct Recipe {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Light {
+pub(super) enum Light {
     Along,
     Towards,
     Hoist,
@@ -104,53 +105,62 @@ impl Recipe {
 const CLEAR: f64 = 0.35;
 
 /// Whether no thing stands in a moving light's way.
-fn way_is_clear(things: &[Thing]) -> bool {
-    let lights = things.iter().filter_map(|thing| thing.motion.as_ref());
-    lights.clone().all(|motion| {
+pub(super) fn way_is_clear(things: &[Thing]) -> bool {
+    let mut lights = things
+        .iter()
+        .filter(|thing| thing.prop().light.is_some())
+        .filter_map(|thing| thing.motion.as_ref());
+    let sweeps: Vec<_> = (0..things.len())
+        .flat_map(|i| scene::sweep(things, i))
+        .collect();
+    lights.all(|motion| {
         (0..=16).all(|i| {
             let at = motion.path.at(f64::from(i) / 16.0);
-            things.iter().all(|thing| {
-                let off = crate::math::turned(at - thing.at, (8 - thing.turn % 8) % 8);
-                thing.prop().boxes.iter().all(|block| {
-                    let gap = |p: f64, middle: f64, half: f64| ((p - middle).abs() - half).max(0.0);
-                    let x = gap(off.x, block.at.x, block.half.x);
-                    let y = gap(off.y, block.at.y, block.half.y);
-                    let z = gap(off.z, block.at.z, block.half.z);
-                    x * x + y * y + z * z > CLEAR * CLEAR
+            let near = |part: &crate::body::Placed| {
+                let off = at - part.at;
+                off.x.abs() < part.half.x + CLEAR
+                    && off.y.abs() < part.half.y + CLEAR
+                    && off.z.abs() < part.half.z + CLEAR
+            };
+            !sweeps.iter().any(near)
+                && things.iter().enumerate().all(|(i, thing)| {
+                    let off = scene::pose(things, i, 0.0).local(at);
+                    thing.prop().boxes.iter().all(|block| {
+                        let gap =
+                            |p: f64, middle: f64, half: f64| ((p - middle).abs() - half).max(0.0);
+                        let x = gap(off.x, block.at.x, block.half.x);
+                        let y = gap(off.y, block.at.y, block.half.y);
+                        let z = gap(off.z, block.at.z, block.half.z);
+                        x * x + y * y + z * z > CLEAR * CLEAR
+                    })
                 })
-            })
         })
     })
 }
 
-fn thing(kind: &str, at: P3) -> Thing {
+pub(super) fn thing(kind: &str, at: P3) -> Thing {
     Thing {
-        kind: kind.to_owned(),
-        at,
-        turn: 0,
         fixed: true,
-        swivel: false,
-        fitting: None,
-        motion: None,
+        ..Thing::new(kind, at)
     }
 }
 
 /// Whole seconds, in ticks.
-fn seconds(dice: &mut Dice, low: f64, high: f64) -> u32 {
+pub(super) fn seconds(dice: &mut Dice, low: f64, high: f64) -> u32 {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let half = (dice.between(low, high) * 2.0).round() as u32;
     half * 30
 }
 
 /// Where a shadow shall go, counted along the main wall from the start's end.
-struct Aim {
+pub(super) struct Aim {
     /// Where its middle is and how high its top, when it is boarded and when it is left.
-    from: (f64, f64),
-    to: (f64, f64),
+    pub from: (f64, f64),
+    pub to: (f64, f64),
 }
 
 impl Aim {
-    fn new(dice: &mut Dice, shell: &Shell, light: Light) -> Self {
+    pub fn new(dice: &mut Dice, shell: &Shell, light: Light) -> Self {
         let goal = &shell.draft.room.solids[shell.draft.goal];
         let (a, b) = (shell.wall.foot(goal.from).0.u, shell.wall.foot(goal.to).0.u);
         let edge = shell.along((a.min(b), a.max(b))).0;
@@ -283,6 +293,7 @@ fn aimed(dice: &mut Dice, shell: &Shell, light: Light, top: f64) -> Option<(Path
                 length: long,
                 reach,
                 along: shell.wall.right,
+                pushed: false,
             };
             (path, (6.0, 9.0))
         }
@@ -319,7 +330,7 @@ impl Light {
     }
 }
 
-fn motion(dice: &mut Dice, path: Path, pace: (f64, f64), started: bool) -> Motion {
+pub(super) fn motion(dice: &mut Dice, path: Path, pace: (f64, f64), started: bool) -> Motion {
     let gait = match path {
         Path::Line { .. } if started => Gait::Once {
             lead: seconds(dice, 3.0, 5.0),
@@ -339,6 +350,7 @@ fn motion(dice: &mut Dice, path: Path, pace: (f64, f64), started: bool) -> Motio
         clock: 0,
         running: !started,
         back: false,
+        waits: false,
     }
 }
 
@@ -450,7 +462,7 @@ pub(super) fn draft(dice: &mut Dice, level: Level) -> Option<(Draft, Vec<Thing>)
 
 /// Whether some thing's shadow can be got onto at one moment and leads near the goal at another, as far
 /// as its outline tells. Most candidates fail at this, and it costs next to nothing.
-fn promises(draft: &Draft, things: &[Thing]) -> bool {
+pub(super) fn promises(draft: &Draft, things: &[Thing]) -> bool {
     /// Moments looked at along the light's way.
     const MOMENTS: u32 = 13;
     let wall = &draft.walls[0];
@@ -464,18 +476,20 @@ fn promises(draft: &Draft, things: &[Thing]) -> bool {
     let moments: Vec<Vec<(f64, f64, f64)>> = (0..MOMENTS)
         .map(|i| {
             let held = held(things, f64::from(i) / f64::from(MOMENTS - 1));
-            let light = held.iter().find(|thing| thing.motion.is_some());
-            let light = light.and_then(Thing::light);
-            let cast = |thing: &Thing| {
-                let shadows = thing.prop().casts.iter().filter_map(|piece| {
-                    let corners: Vec<P3> = piece.iter().map(|&p| thing.place(p)).collect();
-                    Some(light.as_ref()?.cast(wall, &corners)?.bounds())
+            let (of, lights) = scene::lights(&held);
+            let moving = of.iter().position(|&i| held[i].motion.is_some());
+            let light = lights.get(moving.unwrap_or(0));
+            let cast = |i: usize| {
+                let pose = scene::pose(&held, i, 0.0);
+                let shadows = held[i].prop().casts.iter().filter_map(|piece| {
+                    let corners: Vec<P3> = piece.iter().map(|&p| pose.place(p)).collect();
+                    Some(light?.cast(wall, &corners)?.bounds())
                 });
                 shadows.fold((f64::MAX, f64::MIN, f64::MIN), |all, (low, high)| {
                     (all.0.min(low.u), all.1.max(high.u), all.2.max(high.v))
                 })
             };
-            held.iter().map(cast).collect()
+            (0..held.len()).map(cast).collect()
         })
         .collect();
     let on = |&(from, to, top): &(f64, f64, f64)| {
@@ -495,7 +509,7 @@ fn promises(draft: &Draft, things: &[Thing]) -> bool {
 }
 
 /// Puts a thing into the room if it fits there.
-fn put(shell: &mut Shell, new: Thing, margin: f64) -> bool {
+pub(super) fn put(shell: &mut Shell, new: Thing, margin: f64) -> bool {
     let things = &mut shell.draft.room.things;
     things.push(new);
     let last = things.len() - 1;
@@ -507,20 +521,10 @@ fn put(shell: &mut Shell, new: Thing, margin: f64) -> bool {
 }
 
 /// The things with everything that moves held still at a share of its way.
-fn held(things: &[Thing], share: f64) -> Vec<Thing> {
+pub(super) fn held(things: &[Thing], share: f64) -> Vec<Thing> {
     let mut things = things.to_vec();
     for motion in things.iter_mut().filter_map(|thing| thing.motion.as_mut()) {
-        let ticks = |ticks: u32| {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let at = (f64::from(ticks) * share).round() as u32;
-            at
-        };
-        motion.running = false;
-        motion.clock = match motion.gait {
-            Gait::Shuttle { travel, .. } => ticks(travel),
-            Gait::Once { lead, travel } => lead + ticks(travel),
-            Gait::Round { period } => ticks(period),
-        };
+        *motion = motion.held(share);
     }
     things
 }
@@ -528,11 +532,22 @@ fn held(things: &[Thing], share: f64) -> Vec<Thing> {
 /// Where along its way a light is held still, to see that it has to go: what goes to and fro
 /// everywhere, or one had only to hop on and off at the right moment; what is started at both ends,
 /// where it stands before and after; what swings or turns as it hangs at first.
-fn shares(things: &[Thing]) -> Vec<f64> {
+fn shares(things: &[Thing], boards: bool) -> Vec<f64> {
+    // What one steps out onto has to come there: at the other end it may as well stand.
+    if boards {
+        return vec![0.0];
+    }
     let mut motions = things.iter().filter_map(|thing| thing.motion);
     match motions.next().map(|motion| motion.gait) {
         Some(Gait::Once { .. }) => vec![0.0, 1.0],
         Some(Gait::Round { .. }) => vec![0.0],
+        // A table is a bridge at some angle: one waits for it.
+        _ if things.iter().any(|thing| {
+            (thing.motion).is_some_and(|motion| matches!(motion.path, Path::Wheel { .. }))
+        }) =>
+        {
+            vec![0.0]
+        }
         _ => (0..HOLDS)
             .map(|i| f64::from(i) / f64::from(HOLDS - 1))
             .collect(),
@@ -540,7 +555,7 @@ fn shares(things: &[Thing]) -> Vec<f64> {
 }
 
 /// The things with every clockwork started.
-fn going(things: &[Thing]) -> Vec<Thing> {
+pub(super) fn going(things: &[Thing]) -> Vec<Thing> {
     let mut things = things.to_vec();
     for motion in things.iter_mut().filter_map(|thing| thing.motion.as_mut()) {
         motion.start();
@@ -556,6 +571,8 @@ enum Task {
     Hunt(Box<Hunt>, Vec<Thing>),
     /// Whether it holds with the light going and the things left alone.
     Leave,
+    /// Whether this one of two motions does it alone, while the other is held.
+    Alone(usize),
     /// The bot plays, for one of the [`TIMINGS`] after the other.
     Try(usize, Box<Trial>),
 }
@@ -573,6 +590,8 @@ pub(super) struct Watch {
     solved: Vec<Thing>,
     room: Arc<Room>,
     level: Level,
+    /// The thing onto which one steps out of the wall, if that is the way.
+    board: Option<usize>,
     /// The arrangement to begin with is known to be good, and the room to hold.
     trusted: Option<u32>,
     drawn: u32,
@@ -600,12 +619,18 @@ pub(super) struct Good {
 }
 
 impl Watch {
-    pub fn new((draft, solved): (Draft, Vec<Thing>), level: Level, trusted: Option<u32>) -> Self {
+    pub fn new(
+        (draft, solved): (Draft, Vec<Thing>),
+        board: Option<usize>,
+        level: Level,
+        trusted: Option<u32>,
+    ) -> Self {
         Self {
             room: Arc::new(draft.room.clone()),
             draft,
             solved,
             level,
+            board,
             trusted,
             drawn: 0,
             hits: 0,
@@ -614,6 +639,12 @@ impl Watch {
             solution: Vec::new(),
             ideas: Vec::new(),
         }
+    }
+
+    /// The number of the surface one is to come out on.
+    fn onto(&self, things: &[Thing]) -> usize {
+        let top = |i| plan::top_of(&self.room, things, i);
+        self.board.map_or(self.draft.goal, top)
     }
 
     fn is_loose(&self) -> bool {
@@ -646,11 +677,36 @@ impl Watch {
                 if has_goal(&self.room, &open) {
                     return Some(Verdict::Rejected(Reject::Shortcut));
                 }
-                self.try_out(0);
+                self.task = Some(Task::Alone(0));
+            }
+            Some(Task::Alone(number)) => {
+                if self.passes_alone(number) {
+                    return Some(Verdict::Rejected(Reject::Still));
+                }
             }
             Some(Task::Try(number, trial)) => return self.play(number, trial),
         }
         None
+    }
+
+    /// Whether the room is passable with only one of two motions going, the other standing where it
+    /// begins; it goes on to the bot when each has been looked at.
+    fn passes_alone(&mut self, number: usize) -> bool {
+        let things = going(self.best.as_ref().map_or(&self.solved, |best| &best.1));
+        let moving: Vec<usize> = (0..things.len())
+            .filter(|&i| things[i].motion.is_some())
+            .collect();
+        let both = self.level.ideas().contains(&Idea::Both) && moving.len() > 1;
+        if !both || number == moving.len() {
+            self.try_out(0);
+            return false;
+        }
+        let goes = moving[number];
+        let mut alone = held(&things, 0.0);
+        alone[goes] = things[goes].clone();
+        let open = reel::reachable(&self.room, &self.draft.walls, &alone, self.room.start);
+        self.task = Some(Task::Alone(number + 1));
+        has_goal(&self.room, &open)
     }
 
     fn hold(&mut self, number: u32, things: Vec<Thing>) -> Option<Verdict> {
@@ -659,12 +715,12 @@ impl Watch {
         }
         if number == HOLDS {
             let me = self.standing(&things);
-            let (from, onto) = (self.draft.start, self.draft.goal);
+            let (from, onto) = (self.draft.start, self.onto(&things));
             let hunt = Hunt::new(&self.room, &going(&things), me, from, onto);
             self.task = Some(Task::Hunt(Box::new(hunt), things));
             return None;
         }
-        let shares = shares(&things);
+        let shares = shares(&things, self.board.is_some());
         let share = shares[(number % ONLY) as usize];
         let (walls, held) = (&self.draft.walls, held(&things, share));
         let open = plan::reachable(&self.room, walls, &held, self.room.start);
@@ -689,8 +745,10 @@ impl Watch {
                 return Some(Verdict::Rejected(Reject::Unsolved));
             }
             let many = f64::from(self.hits) > 0.7 * f64::from(self.drawn);
-            if self.trusted.is_some() || !self.is_loose() {
+            if self.trusted.is_some() {
                 self.try_out(0);
+            } else if !self.is_loose() {
+                self.task = Some(Task::Alone(0));
             } else if many {
                 return Some(Verdict::Rejected(Reject::Easy));
             } else {
@@ -705,18 +763,32 @@ impl Watch {
         let number = self.drawn;
         self.drawn += 1;
         let things = if number > 0 {
-            shuffled(dice, &self.draft, 0.75)
+            self.another(dice)
         } else {
             Some(self.solved.clone())
         };
         if self.trusted.is_some_and(|draw| draw != number) {
             return None;
         }
-        let things = things.filter(|things| way_is_clear(things))?;
+        let things = things.filter(|things| {
+            way_is_clear(things) && super::carried::ways_are_clear(&self.room, things)
+        })?;
         if self.is_loose() && things == self.room.things {
             return None;
         }
         let blinks = things.iter().any(|thing| thing.kind == "lamp.turning");
+        // What turns, and what goes along the wall between two others, only a search can tell.
+        let turns = |thing: &Thing| {
+            let motion = thing.motion.as_ref().map(|motion| motion.path);
+            let along = matches!(motion, Some(Path::Line { from, to })
+                if self.draft.walls[0].foot(from).0.u.to_bits() != self.draft.walls[0].foot(to).0.u.to_bits());
+            matches!(thing.kind.as_str(), "carrier.table" | "carrier.swing")
+                || thing.kind == "carrier.cart" && along
+        };
+        let blinks = blinks
+            || self.board.is_some()
+            || things.iter().any(turns)
+            || self.level.ideas().contains(&Idea::Both);
         let worth = blinks || promises(&self.draft, &things);
         if self.trusted.is_some() {
             self.best = Some((number, things));
@@ -729,16 +801,39 @@ impl Watch {
         None
     }
 
+    /// Another arrangement: other things on an empty deck, or everything loose elsewhere.
+    fn another(&self, dice: &mut Dice) -> Option<Vec<Thing>> {
+        let Some(on) = self.solved.iter().find_map(|thing| thing.on) else {
+            return shuffled(dice, &self.draft, 0.75);
+        };
+        let mut things = self.room.things.clone();
+        let loose: Vec<usize> = (0..things.len())
+            .filter(|&i| !things[i].fixed && things[i].motion.is_none() && things[i].on.is_none())
+            .collect();
+        if loose.is_empty() {
+            return shuffled(dice, &self.draft, 0.75);
+        }
+        let thing = &mut things[dice.pick(&loose)];
+        thing.at = self.solved.iter().find(|thing| thing.on.is_some())?.at;
+        thing.on = Some(on);
+        if thing.prop().turns {
+            thing.turn = dice.pick(&[0, 2, 4, 6]);
+        }
+        Some(things)
+    }
+
     /// Where the player is when everything is arranged and started.
     fn standing(&self, things: &[Thing]) -> P3 {
         let started = |thing: &&Thing| thing.motion.is_some() && !thing.fixed;
-        let moved = |(now, was): (&Thing, &Thing)| (now != was).then_some(now.at);
+        let moved = |(now, was): (&Thing, &Thing)| {
+            (now != was).then(|| now.on.map_or(now.at, |_| self.room.start))
+        };
         things.iter().find(started).map_or_else(
             || {
                 let mut moved = things.iter().zip(&self.room.things).filter_map(moved);
                 moved.next_back().unwrap_or(self.room.start)
             },
-            |thing| thing.at,
+            |thing| p3(thing.at.x, 0.0, thing.at.z),
         )
     }
 
@@ -749,10 +844,17 @@ impl Watch {
         };
         let moved = (0..things.len()).filter(|&i| things[i] != self.room.things[i]);
         let mut acts: Vec<Act> = moved
-            .map(|i| Act::Put {
-                thing: i,
-                at: things[i].at,
-                turn: things[i].turn,
+            .map(|i| match things[i].on {
+                Some(on) => Act::Load {
+                    thing: i,
+                    on,
+                    turn: things[i].turn,
+                },
+                None => Act::Put {
+                    thing: i,
+                    at: things[i].at,
+                    turn: things[i].turn,
+                },
             })
             .collect();
         let started = |(i, thing): (usize, &Thing)| {
@@ -764,10 +866,16 @@ impl Watch {
 
     fn acts(&self) -> Vec<Act> {
         let mut acts = self.changes();
+        let things = self.best.as_ref().map_or(&self.solved, |best| &best.1);
         acts.push(Act::Cross {
             from: self.draft.start,
-            onto: self.draft.goal,
+            onto: self.onto(things),
         });
+        if self.board.is_some() {
+            acts.push(Act::Climb {
+                onto: self.draft.goal,
+            });
+        }
         acts.push(Act::Walk {
             to: plan::goal_foot(&self.room),
         });
@@ -821,6 +929,11 @@ impl Watch {
         }
         let mut room = self.draft.room.clone();
         room.ideas.clone_from(&self.ideas);
+        // Who touches nothing does not get out by accident.
+        let strays = |i| wanders_out(&room, i, 1200);
+        if self.trusted.is_none() && self.level >= Level::CARRIED && (0..4).any(strays) {
+            return Some(Verdict::Rejected(Reject::Untouched));
+        }
         Some(Verdict::Good(Box::new(Good {
             room,
             acts: self.acts(),
@@ -870,6 +983,22 @@ impl Watch {
         }
         if motions().any(|thing| !thing.fixed) {
             ideas.push(Idea::Start);
+        }
+        for motion in motions().filter(|t| t.prop().deck.is_some()) {
+            ideas.push(match motion.motion.map(|motion| motion.path) {
+                Some(Path::Wheel { .. }) => Idea::Whirl,
+                Some(Path::Line { from, to }) if (from.y - to.y).abs() < 0.1 => Idea::Travel,
+                _ => Idea::Hoist,
+            });
+        }
+        if motions().count() > 1 {
+            ideas.push(Idea::Both);
+        }
+        if self.board.is_some() {
+            ideas.push(Idea::Board);
+        }
+        if (0..found.things.len()).any(|i| found.things[i].on != self.room.things[i].on) {
+            ideas.push(Idea::Load);
         }
         ideas.sort_unstable();
         ideas.dedup();
